@@ -53,3 +53,15 @@ tools/fonts/*.part
 
 # ---- 本机 / 代理工具目录 ----
 .workbuddy/
+
+# ---- SHIPAIS：地理素材必须随仓库（上面 *.bin 会误伤，这里开例外）----
+!main/assets/*.bin
+
+# ---- SHIPAIS：素材生成的中间缓存（可由 tools/gen_geo_assets.py 重算）----
+assets_src/.cache/
+
+# ---- SHIPAIS：中继的浏览器会话与虚拟环境（含登录态，绝不入库）----
+relay/.browser-profile/
+relay/.venv/
+relay/cache/
+relay/*.log

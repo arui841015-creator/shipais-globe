@@ -1,0 +1,29 @@
+{
+  "generator": "tools/gen_geo_assets.py",
+  "source": "ne_50m_land.geojson",
+  "license": "Natural Earth (public domain)",
+  "mask": {
+    "file": "geo_mask.bin",
+    "w": 2048,
+    "h": 1024,
+    "bpp": 1,
+    "order": "msb-first,row-major",
+    "bytes": 262144,
+    "sha256": "18ce209c712eb6b49fd8af5f293c4433d48a968e2722cb296f1b852850b2c50a"
+  },
+  "coast": {
+    "file": "coast.bin",
+    "format": "COD1",
+    "scale": 200.0,
+    "bytes": 134126,
+    "sha256": "0297216b7022741b4e6cb22969094a985fd6fed3933ce3716d664acf2af9c862"
+  },
+  "noise": {
+    "file": "noise.bin",
+    "size": 64,
+    "bpp": 8,
+    "bytes": 4096,
+    "sha256": "141f5f00f3bea9448b56f81bfbc6d5c3e835966ddc7c372a3c417f61e99d237c"
+  },
+  "total_bytes": 400366
+}
