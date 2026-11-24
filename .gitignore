@@ -65,3 +65,12 @@ relay/.browser-profile/
 relay/.venv/
 relay/cache/
 relay/*.log
+
+# ---- SHIPAIS：中继运行态（token 缓存含用户的 printId 派生凭证）----
+relay/.token.json
+
+# ---- SHIPAIS：本地临时抓包 / 解码验证文件 ----
+.tmp/
+
+# ---- SHIPAIS：全球预览样本（5.7MB，由 fetch_preview_data.js --all 重算）----
+docs/preview/ships_global.json

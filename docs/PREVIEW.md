@@ -67,10 +67,44 @@
 | 未连接中继 | "未连接中继" + 数据龄角标 |
 | 数据过期 | 船标整体降灰（0.45 亮度混合） |
 
-## 六、重新生成
+## 六、数据来源（已换成真实船位）
+
+上面这些图里的船**不是编的**，全部来自本地中继从船视宝（VOC）拉的真实 AIS：
+
+| 图 | 数据 | 数量 |
+|---|---|---|
+| 全球 | `ships_global.json`（中继 `/all`，热点轮播 2 分钟的积累） | 25,661 艘（油轮 3,393 / 渔船 8,541） |
+| L2 大区 | 同上，筛视野内 | 1,540 艘 |
+| L3 海区 | `ships_hormuz.json`（`/ships?span=14`） | 420 艘（油轮 437 中截断） |
+| L4 浮窗 | 同上，以选中船为中心 | 350 艘 |
+
+换成真实数据后暴露出一个必须改的设计问题：
+
+> **真实船位比模拟样本密一个数量级。** 霍尔木兹 14° 视野里 420 艘船，
+> 用固定间距会糊成一片红。已改为**按视野内船数自适应间距**
+> （`min_sep = sqrt(πR²/N) × 1.02`，目标 ≤140 个可分辨标记），
+> 并对簇徽章做第二轮合并、徽章尺寸随位数增长。
+>
+> 附带的经验数字：鹿特丹 1.4°×0.8° 有 **2,446 艘**、新加坡 0.4°×0.3° 有 **1,859 艘**。
+> 这些密度下，聚合不是美化手段，是唯一的可读方式。
+
+## 七、重新生成
 
 ```bash
-python tools/gen_geo_assets.py --preview-dir docs/preview   # 素材 + 掩膜
-python tools/globe_preview.py                               # 六张定稿图
-python tools/gen_geo_assets.py --check                      # 校验 sha256
+# 1) 地理素材（掩膜/海岸线/噪声）
+python tools/gen_geo_assets.py --preview-dir docs/preview
+python tools/gen_geo_assets.py --check            # 校验 sha256
+
+# 2) 拉真实船位（需中继在跑）
+node relay/server.js --warm &                     # 后台起中继
+node tools/fetch_preview_data.js --lat 26.5 --lon 56.4 --span 14 \
+     --preset trade --names 30 --out docs/preview/ships_hormuz.json
+node tools/fetch_preview_data.js --all --preset trade \
+     --out docs/preview/ships_global.json
+
+# 3) 出图
+python tools/globe_preview.py                     # 五张（全球/大区/海区/浮窗/空态）
+python tools/globe_preview.py --scene popup       # 单张
 ```
+
+没有 `ships_*.json` 时，预览器自动回退到内置的少量样本，图仍能出但船位是示意。

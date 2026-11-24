@@ -397,7 +397,8 @@ def draw_ship(img, px, py, ang_deg, kind, moving, scale, dim=False, ring=False):
 
 def draw_cluster(img, px, py, n, scale):
     d = ImageDraw.Draw(img, "RGBA")
-    r = (5.6 + min(n, 20) * 0.075) * scale
+    _digits = len(str(int(n)))
+    r = (4.6 + _digits * 1.05 + min(n, 24) * 0.045) * scale
     d.ellipse([px - r, py - r, px + r, py + r],
               fill=(38, 33, 24, 215), outline=(198, 168, 108, 235),
               width=max(2, int(1.4 * scale)))
@@ -453,7 +454,10 @@ def draw_popup(img, size, ship, scale, lat0, lon0, radius, cx, cy):
             f"{abs(ship['lon']):.2f}°{'E' if ship['lon'] >= 0 else 'W'}"
     d.text((x + 18 * scale, y + 50 * scale), line4, font=f2,
            fill=(178, 164, 138, 255))
-    d.text((x + 18 * scale, y + 64 * scale), "MARINETRAFFIC · 12 秒前",
+    _age = ship.get("age")
+    _at = ("刚刚" if _age is None or _age < 60 else
+           (f"{_age // 60} 分钟前" if _age < 3600 else f"{_age // 3600} 小时前"))
+    d.text((x + 18 * scale, y + 64 * scale), f"船视宝 VOC · {_at}",
            font=f2, fill=(140, 128, 104, 255))
 
 
@@ -510,8 +514,73 @@ HORMUZ_SHIPS = [
          lat=25.12, lon=56.36, sog=0.0, cog=0),
 ]
 
+# ---- 真实船位（由 tools/fetch_preview_data.js 从本地中继导出）----------------
+REAL_JSON = os.path.join(ROOT, "docs", "preview", "ships_hormuz.json")
+
+
+def load_real_ships(limit=420):
+    """读中继导出的真实船位；没有就返回 None 走内置样本。"""
+    if not os.path.isfile(REAL_JSON):
+        return None
+    try:
+        j = json.load(open(REAL_JSON, encoding="utf-8"))
+    except Exception:
+        return None
+    ships = []
+    for s in j.get("ships", []):
+        t = s.get("type")
+        if t not in ("tanker", "fishing", "cargo", "passenger", "other"):
+            t = "other"
+        ships.append(dict(
+            name=s.get("nameCn") or s.get("name") or str(s.get("mmsi")),
+            mmsi=str(s.get("mmsi")), type=t,
+            lat=float(s["lat"]), lon=float(s["lon"]),
+            sog=float(s.get("sog") or 0), cog=float(s.get("cog") or 0),
+            age=s.get("age"),
+        ))
+    # 优先保留：油轮 > 渔船 > 航行中 > 其他，避免 900 多艘把画面糊住
+    def rank(x):
+        w = {"tanker": 0, "fishing": 1, "cargo": 2, "passenger": 3}.get(x["type"], 4)
+        return (w, 0 if x["sog"] >= 0.5 else 1, x["age"] if x["age"] is not None else 9999)
+
+    ships.sort(key=rank)
+    return ships[:limit]
+
+
+def ships_hormuz():
+    real = load_real_ships()
+    return real if real else HORMUZ_SHIPS
+
+
+
+GLOBAL_JSON = os.path.join(ROOT, "docs", "preview", "ships_global.json")
+
+
+def _load_global_real():
+    """读中继 /all 导出的全球分布样本（25661 艘：油轮3393 渔船8541）。"""
+    if not os.path.isfile(GLOBAL_JSON):
+        return None
+    try:
+        j = json.load(open(GLOBAL_JSON, encoding="utf-8"))
+    except Exception:
+        return None
+    out = []
+    for s in j.get("ships", []):
+        t = s.get("type")
+        if t not in ("tanker", "fishing", "cargo", "passenger", "other"):
+            t = "other"
+        out.append(dict(name=s.get("nameCn") or s.get("name") or str(s.get("mmsi")),
+                        mmsi=str(s.get("mmsi")), type=t,
+                        lat=float(s["lat"]), lon=float(s["lon"]),
+                        sog=float(s.get("sog") or 0), cog=float(s.get("cog") or 0),
+                        age=s.get("age")))
+    return out or None
+
 
 def global_ships(n=260):
+    real = _load_global_real()
+    if real:
+        return real
     """沿主要航线撒点，仅用于全球档构图预览（生产环境用真实中继数据）。"""
     lanes = [
         ([(30.0, 32.5), (31.5, 32.3), (33.0, 28.0), (35.5, 22.0),
@@ -556,33 +625,52 @@ def zoom_for(span):
     return 1.0 / math.sin(math.radians(span / 2.0))
 
 
+def _pick_target(ships):
+    """挑一艘有真实船名、离视野中心近、且在航行中的油轮做浮窗演示。"""
+    cand = [x for x in ships
+            if x["type"] == "tanker" and x["name"] and not str(x["name"]).isdigit()]
+    if not cand:
+        cand = [x for x in ships if x["name"] and not str(x["name"]).isdigit()]
+    if not cand:
+        return ships[0] if ships else None
+
+    def d(x):
+        moving = 0 if x["sog"] >= 0.5 else 1
+        return (moving,
+                (x["lat"] - HORMUZ["lat0"]) ** 2 + (x["lon"] - HORMUZ["lon0"]) ** 2)
+    return min(cand, key=d)
+
+
 def scene(name, cov, rings, outdir):
     size = BASE * SS
     s = SS
     if name == "global":
         lat0, lon0, span = 22.0, 30.0, ZOOM_SPANS[0]
         ships, popup = global_ships(), None
-        status = "3 源在线 · 全球 8,412 艘 · 12 秒前"
+        status = None
         hint = "双击放大 · 拖动转动 · 点船看详情"
     elif name == "hormuz":
         lat0, lon0, span = HORMUZ["lat0"], HORMUZ["lon0"], ZOOM_SPANS[0]
-        ships, popup = HORMUZ_SHIPS, None
-        status = "3 源在线 · 该区域 12 艘 · 12 秒前"
+        ships, popup = ships_hormuz(), None
+        status = None
         hint = "霍尔木兹海峡 · 双击放大"
     elif name == "hormuz_l2":
+        # 50° 视野超出单次可查范围，用全球池（热点轮播积累）里的船，才能看到阿拉伯海全貌
         lat0, lon0, span = HORMUZ["lat0"], HORMUZ["lon0"], ZOOM_SPANS[1]
-        ships, popup = HORMUZ_SHIPS, None
-        status = "3 源在线 · 视野 12 艘 · 12 秒前"
+        ships, popup = (global_ships() or ships_hormuz()), None
+        status = None
         hint = None
     elif name == "hormuz_l3":
         lat0, lon0, span = HORMUZ["lat0"], HORMUZ["lon0"], ZOOM_SPANS[2]
-        ships, popup = HORMUZ_SHIPS, None
-        status = "3 源在线 · 视野 11 艘 · 12 秒前"
+        ships, popup = ships_hormuz(), None
+        status = None
         hint = None
     elif name == "popup":
-        lat0, lon0, span = 26.35, 56.80, ZOOM_SPANS[3]
-        ships, popup = HORMUZ_SHIPS, "SEA JEWEL"
-        status = "3 源在线 · 12 秒前"
+        ships = ships_hormuz()
+        _tgt = _pick_target(ships) or dict(lat=26.35, lon=56.80, name=None)
+        lat0, lon0, span = _tgt["lat"], _tgt["lon"], ZOOM_SPANS[3]
+        popup = _tgt.get("name")
+        status = None
         hint = None
     elif name == "empty":
         lat0, lon0, span = 18.0, 62.0, ZOOM_SPANS[1]
@@ -610,7 +698,11 @@ def scene(name, cov, rings, outdir):
         pts.append((sh, px, py, ang))
 
     icon_s = s * (0.74 if span > 120 else (0.82 if span > 30 else 0.92))
-    min_sep = (15.0 if span > 120 else (9.0 if span > 30 else 7.0)) * s
+    # 间距按「视野内船数」自适应：目标屏幕上 <=~140 个可分辨标记。
+    # 真实数据比模拟样本密一个数量级（霍尔木兹 14 度视野 420 艘），固定阈值会糊成一片。
+    _target = 150 if span < 8 else 140
+    _R = 168.0
+    min_sep = max(6.0, math.sqrt(math.pi * _R * _R / max(len(pts), 1)) * 1.02) * s
     pts.sort(key=lambda t: (0 if (popup and t[0]["name"] == popup) else 1,
                             0 if t[0]["sog"] >= 0.5 else 1))
     placed = []
@@ -659,17 +751,21 @@ def scene(name, cov, rings, outdir):
                 placed.append(dict(px=px, py=py, n=1, sh=sh, ang=ang,
                                    ox=None, oy=None))
 
-    if span > 120:                           # 球缘钳制：标记不越出舷窗
-        for it in placed:
-            dx, dy = it["px"] - cx, it["py"] - cy
-            rr = math.hypot(dx, dy)
-            lim = 150.0 * s
-            if rr > lim:
-                it["ox"], it["oy"] = it["px"], it["py"]
-                it["px"] = cx + dx / rr * lim
-                it["py"] = cy + dy / rr * lim
+    # 圆内钳制：标记不越出舷窗；底部留出状态栏空间，避免徽章压住文字
+    _lim = (150.0 if span > 120 else 163.0) * s
+    _bottom = size - 34.0 * s
+    for it in placed:
+        dx, dy = it["px"] - cx, it["py"] - cy
+        rr = math.hypot(dx, dy)
+        if rr > _lim:
+            it["ox"], it["oy"] = it["ox"] or it["px"], it["oy"] or it["py"]
+            it["px"] = cx + dx / rr * _lim
+            it["py"] = cy + dy / rr * _lim
+        if it["py"] > _bottom:
+            it["oy"] = it["oy"] or it["py"]
+            it["py"] = _bottom
 
-    if span >= 30 and len(placed) > 1:       # 簇徽章之间再做一轮合并
+    if span >= 6 and len(placed) > 1:        # 簇徽章之间再做一轮合并（近景也会挤）
         placed.sort(key=lambda d: -d["n"])
         merged_pts = []
         for it in placed:
@@ -677,7 +773,8 @@ def scene(name, cov, rings, outdir):
             for k in merged_pts:
                 dx = k["px"] - it["px"]
                 dy = k["py"] - it["py"]
-                rr = 15.0 * s
+                # 全球档徽章本身小，间距收紧才能体现出航道分布
+                rr = (11.0 if span > 120 else 16.5) * s
                 if dx * dx + dy * dy < rr * rr:
                     hit = k
                     break
@@ -721,6 +818,16 @@ def scene(name, cov, rings, outdir):
         target = next(x for x in ships if x["name"] == popup)
         draw_popup(img, size, target, s, lat0, lon0, radius, cx, cy)
 
+    if status is None:
+        ages = [x.get("age") for x in ships if isinstance(x.get("age"), (int, float))]
+        a = min(ages) if ages else None
+        at = ("刚刚" if a is None or a < 60 else
+              (f"{int(a) // 60} 分钟前" if a < 3600 else f"{int(a) // 3600} 小时前"))
+        if name == "global":
+            status = f"船视宝 VOC · 全球 {len(ships)} 艘 · 最新 {at}"
+        else:
+            # 只算真正落在视野内的（ships 可能是全球池候选）
+            status = f"船视宝 VOC · 视野 {len(pts)} 艘 · 最新 {at}"
     draw_status(img, size, s, status, warn=(name == "empty"))
     if hint:
         draw_hint(img, size, s, hint)
@@ -742,7 +849,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     cov, rings = load_coverage()
     names = [args.scene] if args.scene else \
-        ["global", "hormuz", "hormuz_l2", "hormuz_l3", "popup", "empty"]
+        ["global", "hormuz_l2", "hormuz_l3", "popup", "empty"]
     print("渲染定稿图：")
     for n in names:
         scene(n, cov, rings, args.out)
