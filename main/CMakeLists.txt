@@ -21,9 +21,19 @@ idf_component_register(
         # --- shipais 应用（本工程唯一应用：开机直入） ---
         "apps/ui_shipais.c"
 
+        # --- shipais 球面光栅化（纯计算，不碰 LVGL 对象） ---
+        "apps/shipais_globe.c"
+
     INCLUDE_DIRS
         "apps"                  # 让 #include "ui_xxx.h" 直接可用
         "."                     # 让 #include "app_data_store.h" 直接可用
+
+    # ---- 地理素材：直接映射进 flash，运行期零 RAM 拷贝 ----
+    # 生成器 tools/gen_geo_assets.py；校验 `python tools/gen_geo_assets.py --check`。
+    # 符号名形如 _binary_geo_mask_bin_start（见 shipais_globe.c 的 asm 声明）。
+    EMBED_FILES
+        "assets/geo_mask.bin"   # 2048x1024 1bpp 陆地掩膜，262144 B
+        "assets/noise.bin"      # 64x64 8bpp 可平铺噪声，4096 B
 
     REQUIRES
         sdgoods_board
@@ -41,6 +51,11 @@ idf_component_register(
         lvgl
         nvs_flash
 )
+
+# ---- 球面光栅化单独提到 -O2 ----
+# 全局是 -Os（省体积），但这个逐像素循环对代码质量极敏感：
+# -Os 下浮点寄存器分配保守、热点小函数不被内联，实测比 -O2 慢一倍以上。
+set_source_files_properties(apps/shipais_globe.c PROPERTIES COMPILE_OPTIONS "-O2")
 
 # ---- 自动编译版本号 (MMDDHHMM)，每次编译刷新 ----
 # 生成 build_version.h 到组件构建目录，并让组件库在编译前依赖它，
