@@ -53,16 +53,20 @@ def main():
     ap.add_argument("--secs", type=float, default=8.0)
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--reset", action="store_true", help="先复位芯片再读（从第一行开始）")
+    ap.add_argument("--send", default=None, metavar="CHAR",
+                    help="打开后先发该字符（固件串口调试命令），再读日志；与 --reset 互斥使用")
     ap.add_argument("--out", help="同时写入该文件（UTF-8）")
     args = ap.parse_args()
 
     ser = _open(args.port, args.baud)
     if args.reset:
         reset_chip(ser)
-    else:
-        # 不复位时也把线放下来，避免把芯片按在复位态
-        ser.dtr = False
-        ser.rts = False
+    # 不复位时**什么都不要写 dtr/rts**：open 默认把它们拉高，再赋值（哪怕赋 False）
+    # 会产生电平跳变 → rst:0x15 复位，于是"抓当前状态"变成"抓开机日志"。
+    if args.send:
+        time.sleep(0.25)          # 让 CDC 线路稳定，避免首字符被丢
+        ser.write(args.send.encode("ascii"))
+        ser.flush()
 
     buf = bytearray()
     end = time.time() + args.secs

@@ -110,9 +110,6 @@ static void render_status(void)
     /* 纯 ASCII：本工程裁剪掉了中文字库，写中文/度数符号都会变方框。
      * ⚠️ 顺序要紧：先设字体，再 set_text，最后把宽度重置为「随内容」——
      *    反过来会让 LVGL 按旧字体算出的宽度把新文字裁掉（实测 "50" 只剩一横）。 */
-    /* 纯 ASCII：本工程裁剪掉了中文字库，写中文/度数符号都会变方框。
-     * ⚠️ 顺序要紧：先设字体，再 set_text，最后把宽度重置为「随内容」——
-     *    反过来会让 LVGL 按旧字体算出的宽度把新文字裁掉（实测 "50" 只剩一横）。 */
     const sdgoods_wifi_state_t st = sdgoods_wifi_state();
     s_shown_wifi = (uint8_t)st;
     s_shown_online = shipais_net_online();
@@ -121,10 +118,13 @@ static void render_status(void)
         if (shipais_net_online()) {
             const int n = shipais_globe_marker_count();
             const int cov = shipais_net_coverage();
+            /* 到了标记上限就加个 "+"：2048 是「装不下了」而不是「正好 2048 艘」，
+             * 不加这个符号会让人以为船数就这么多（密集航道实测能干到 5000+）。 */
+            const char *plus = (n >= SHIPAIS_NET_MAX_SHIPS) ? "+" : "";
             if (cov < 90) {
-                snprintf(buf, sizeof(buf), "%d SHIPS %d%%", n, cov);
+                snprintf(buf, sizeof(buf), "%d%s SHIPS %d%%", n, plus, cov);
             } else {
-                snprintf(buf, sizeof(buf), "%d SHIPS", n);
+                snprintf(buf, sizeof(buf), "%d%s SHIPS", n, plus);
             }
         } else {
             snprintf(buf, sizeof(buf), "NO RELAY");
@@ -195,13 +195,29 @@ static void sync_markers(void)
  * ------------------------------------------------------------------------- */
 static const char *type_text(uint8_t t, char *buf, size_t cap)
 {
+    /* AIS 船舶类型码（ITU-R M.1371 表 53）→ 短英文标签。
+     * 为什么不用中继返回的中文 typeName/subType：见 popup_render 的注释
+     * （子集字体没有运行期中文的字形）。表里覆盖到「其他」兜底，避免出现 TYPE 53。 */
     if (t == 30)                     snprintf(buf, cap, "FISHING");
-    else if (t >= 80 && t <= 89)     snprintf(buf, cap, "TANKER");
-    else if (t >= 70 && t <= 79)     snprintf(buf, cap, "CARGO");
-    else if (t >= 60 && t <= 69)     snprintf(buf, cap, "PASSENGER");
-    else if (t >= 31 && t <= 32)     snprintf(buf, cap, "TUG");
+    else if (t == 31 || t == 32)     snprintf(buf, cap, "TOWING");
+    else if (t == 33)                snprintf(buf, cap, "DREDGING");
+    else if (t == 34)                snprintf(buf, cap, "DIVING");
     else if (t == 35)                snprintf(buf, cap, "MILITARY");
-    else if (t == 36 || t == 37)     snprintf(buf, cap, "PLEASURE");
+    else if (t == 36)                snprintf(buf, cap, "SAILING");
+    else if (t == 37)                snprintf(buf, cap, "PLEASURE");
+    else if (t >= 40 && t <= 49)     snprintf(buf, cap, "HSC");         /* 高速船 */
+    else if (t == 50)                snprintf(buf, cap, "PILOT");
+    else if (t == 51)                snprintf(buf, cap, "SAR");         /* 搜救 */
+    else if (t == 52)                snprintf(buf, cap, "TUG");
+    else if (t == 53)                snprintf(buf, cap, "PORT TENDER");
+    else if (t == 54)                snprintf(buf, cap, "ANTI-POLL");
+    else if (t == 55)                snprintf(buf, cap, "LAW ENFORCE");
+    else if (t == 58)                snprintf(buf, cap, "MEDICAL");
+    else if (t == 59)                snprintf(buf, cap, "SPECIAL");
+    else if (t >= 60 && t <= 69)     snprintf(buf, cap, "PASSENGER");
+    else if (t >= 70 && t <= 79)     snprintf(buf, cap, "CARGO");
+    else if (t >= 80 && t <= 89)     snprintf(buf, cap, "TANKER");
+    else if (t >= 90 && t <= 99)     snprintf(buf, cap, "OTHER");
     else if (t == 0 || t == 0xFF)    snprintf(buf, cap, "UNKNOWN");
     else                             snprintf(buf, cap, "TYPE %u", (unsigned)t);
     return buf;
@@ -239,8 +255,12 @@ static void popup_render(void)
         snprintf(l0, sizeof(l0), "MMSI %lu", (unsigned long)m->mmsi);
     }
 
-    const char *tn = (shipais_net_vessel(m->mmsi, &v) && v.type_name[0])
-                   ? v.type_name : type_text(m->type, tb, sizeof(tb));
+    /* 类型一律用本地的英文标签，不用中继返回的 typeName/subType（中文）。
+     * 原因：本工程的字体是「按源码字符集生成的子集字体」，运行期才出现的中文
+     * （例如 VOC 的「特种船」「干散货」）没有字形，屏上就是方框 —— 实测
+     * 「船」字就不在 cn_font_14/16 与 si_yuan_black_* 的 cmap 里。
+     * 要显示中文类型，得先把这些字加进 gen_fonts 的字符集再重新生成字体。 */
+    const char *tn = type_text(m->type, tb, sizeof(tb));
     if (shipais_net_vessel(m->mmsi, &v) && v.flag[0]) {
         snprintf(l1, sizeof(l1), "%s  %s", tn, v.flag);
     } else {
@@ -264,7 +284,8 @@ static void popup_render(void)
         snprintf(ageb, sizeof(ageb), "age %dm", age_s / 60);
     }
     if (shipais_net_vessel(m->mmsi, &v) && v.length > 0) {
-        snprintf(l3, sizeof(l3), "%s  %dm", ageb, (int)v.length);
+        /* 写成 "len 25m" 而不是裸的 "%dm"：紧挨着 "age 1m" 时会读成两段分钟数。 */
+        snprintf(l3, sizeof(l3), "%s  len %dm", ageb, (int)v.length);
     } else {
         snprintf(l3, sizeof(l3), "%s", ageb);
     }
@@ -446,6 +467,92 @@ static void on_menu_exit(void)
     ESP_LOGI(TAG, "exit");
 }
 
+/* ---------------------------------------------------------------------------
+ * 电源键短按钩子（注册给平台层 sdgoods_set_power_short_handler）
+ *
+ * 平台默认动作是「熄屏 + 深度睡眠」。配网页底部那句 "按电源键返回" 要真的成立，
+ * 就必须在这里消费掉短按，做成一级一级返回：
+ *     浮窗打开      → 关浮窗（顺便清掉选中环）
+ *     配网页在前台  → 关配网页，回地球仪
+ *     地球仪主页    → return false，交回平台（熄屏 + 深睡，设备唯一的省电入口）
+ *
+ * 参考工程 VibecodingPet 的同一钩子写在 ui_home.c 的 ui_app_power_short_handler()，
+ * 移植配网页时漏了注册 —— 于是配网页只能靠边缘滑动返回，电源键会直接睡过去。
+ * ------------------------------------------------------------------------- */
+bool ui_app_power_short_handler(void)
+{
+    if (ui_wifi_page_is_open()) {
+        ui_wifi_page_back();
+        return true;
+    }
+    if (s_pop) {
+        on_popup_tap(NULL);
+        return true;
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------------------
+ * 开机自动回连（延迟发起 + 快重试）
+ *
+ * 为什么不能像参考工程那样在 main.c 里紧跟 sdgoods_wifi_init() 就 autoconnect：
+ *   真机实测（2026-11-26）每次开机都以 reason=2 (AUTH_EXPIRE) 失败。射频刚点火、
+ *   STA 还没扫完信道就发 auth 帧，AP 不应答；而平台把 2 归类为「凭据/握手错」
+ *   （sdgoods_wifi.c 的 reason_is_auth_fail），直接判 FAILED 并进入 ~30 秒的慢通道。
+ *   结果：凭据明明是对的，开机却要等半分钟才见到船。
+ *   同一个 AP 在开机 6 秒后手动连是秒连的 —— 所以问题只是"太早"。
+ *
+ * 做法：
+ *   ① 首屏起来后 FORCE_CONNECT_DELAY_US 才发起第一次回连（此时信道早已扫完）；
+ *   ② 万一仍失败（FAILED），每 RETRY_US 快重试一次，最多 RETRY_MAX 次；
+ *   ③ 次数用尽就交回平台的慢通道（指数退避 + 熄火省电），不在应用层无限重试，
+ *      否则密码真错时会 8 秒一次地空转射频。
+ * ------------------------------------------------------------------------- */
+#define WIFI_AUTOCONN_DELAY_US  (3000LL * 1000)
+#define WIFI_RETRY_US           (3LL * 1000 * 1000)
+#define WIFI_RETRY_MAX          8
+
+static int64_t s_wifi_autoconn_us;
+static bool    s_wifi_autoconn_done;
+static int64_t s_wifi_retry_us;
+static int     s_wifi_retry_n;
+
+static void wifi_autoconnect_tick(int64_t now)
+{
+    if (!s_wifi_autoconn_done) {
+        if (now - s_wifi_autoconn_us < WIFI_AUTOCONN_DELAY_US) {
+            return;
+        }
+        s_wifi_autoconn_done = true;
+        if (sdgoods_wifi_state() != SDGOODS_WIFI_ST_CONNECTED &&
+            sdgoods_wifi_saved_ssid()[0]) {
+            const esp_err_t e = sdgoods_wifi_autoconnect();
+            s_wifi_retry_us = now;
+            ESP_LOGI(TAG, "autoconnect -> %s", esp_err_to_name(e));
+        }
+        return;
+    }
+
+    if (sdgoods_wifi_state() == SDGOODS_WIFI_ST_CONNECTED) {
+        s_wifi_retry_n = 0;          /* 连上就清零，下次掉线还能再快重试 */
+        return;
+    }
+    if (sdgoods_wifi_state() != SDGOODS_WIFI_ST_FAILED) {
+        return;                      /* 还在 CONNECTING：别插一脚 */
+    }
+    if (s_wifi_retry_n >= WIFI_RETRY_MAX || !sdgoods_wifi_saved_ssid()[0]) {
+        return;                      /* 交回平台慢通道 */
+    }
+    if (now - s_wifi_retry_us < WIFI_RETRY_US) {
+        return;
+    }
+    s_wifi_retry_us = now;
+    s_wifi_retry_n++;
+    const esp_err_t e = sdgoods_wifi_autoconnect();
+    ESP_LOGW(TAG, "wifi retry %d/%d -> %s", s_wifi_retry_n, WIFI_RETRY_MAX,
+             esp_err_to_name(e));
+}
+
 void ui_shipais_start(void)
 {
     if (s_scr) {
@@ -453,9 +560,20 @@ void ui_shipais_start(void)
         return;
     }
 
+    extern void shipais_dbg_init(void);   /* 钉住调试命令所在的 .o（见 shipais_dbg.c 注释） */
+    shipais_dbg_init();
+
     shipais_globe_init();
     shipais_net_start();
     shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
+
+    /* 把 sdgoods_wifi_init() 在开机时点着的那把火先关掉。
+     * 真机实测（2026-11-26，同一 AP 同一凭据）：
+     *   · init 里 radio_up（t≈1.3s）→ 隔几秒再 connect  → 必以 reason=2 (AUTH_EXPIRE) 失败；
+     *   · radio 关掉后由 connect() 自己 radio_up() 再紧邻着下发 connect → 70ms 内 associate。
+     * 所以这里主动熄火，让 wifi_autoconnect_tick() 到点后的 sdgoods_wifi_autoconnect()
+     * 走「从 0 点火」这条能一次成功的路径（顺带在开机头几秒省点电）。 */
+    (void)sdgoods_wifi_radio_hold(false);
 
     if (!s_fb) {
         s_fb = heap_caps_malloc((size_t)SCR_W * SCR_H * 2, MALLOC_CAP_SPIRAM);
@@ -477,6 +595,11 @@ void ui_shipais_start(void)
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(s_canvas, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
+    /* 🔴 必须声明「有意交互」：平台的手势规范化（sdgoods_tap_normalize）把 lv_canvas
+     * 一律当装饰物清掉 CLICKABLE 让触摸穿透 —— 这块画布恰恰是唯一的交互面
+     * （拖动转球 / 点船弹卡片）。漏了这一行，真机上手怎么划都不动，
+     * 且合成手势也收不到（日志里只有 "synth: 6 frames" 而没有一次 globe render）。 */
+    sdgoods_tap_keep_interactive(s_canvas);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_RELEASED, NULL);
@@ -502,9 +625,12 @@ void ui_shipais_start(void)
        bind 必须在 lv_scr_load 之后 —— 它要往当前屏上挂手势捕获层。 */
     sdgoods_app_shell_bind(s_scr);                 /* 顶部下滑出控制中心（设置 / 关于 / 关机或退出） */
     sdgoods_app_shell_set_exit_cb(on_menu_exit);        /* 退出时清理（切屏后才回调） */
+    sdgoods_set_power_short_handler(ui_app_power_short_handler);  /* 电源键「一级返回」 */
 
     /* 首帧：全分辨率 */
     render_frame(1);
+
+    s_wifi_autoconn_us = esp_timer_get_time();   /* 回连延迟的起点（见 wifi_autoconnect_tick） */
 
     ESP_LOGI(TAG, "start: lat0=%.1f lon0=%.1f span=%.0f",
              s_view.lat0, s_view.lon0, s_view.span);
@@ -529,6 +655,8 @@ void ui_shipais_poll(void)
         return;                  /* 4Hz 足够；每帧做这些等于白烧 CPU */
     }
     s_net_poll_us = now;
+
+    wifi_autoconnect_tick(now);   /* 开机回连 / 失败快重试 */
 
     const bool online_before = s_shown_online;
     sync_markers();              /* 指针变了才重建 + 重绘 */

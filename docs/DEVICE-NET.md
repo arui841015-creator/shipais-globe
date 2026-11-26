@@ -1,6 +1,7 @@
 # 设备端：配网 + 数据链路 + 交互
 
-这份文档对应 2026-11-26 这一版固件（真机上第一次「联网看到船」）。
+这份文档对应 2026-11-26 这一版固件（真机上第一次「联网看到船」，并把配网、
+拉数、叠加、拖动、点船全部在局域网里验完）。
 
 ## 1. 配网（移植自 VibecodingPet 派生工程）
 
@@ -9,11 +10,12 @@
 
 | 文件 | 来源 | 改动 |
 |---|---|---|
-| `components/sdgoods_board/include/sdgoods_wifi.h` | 派生工程 | 原样复制（新增 scan/connect/autoconnect/forget/state 等接口） |
-| `components/sdgoods_board/src/sdgoods_wifi.c` | 派生工程 | 原样复制（902 行：事件回调、退避重连、NVS 记忆、8.5dBm 限功率、射频按需点火） |
+| `components/sdgoods_board/include/sdgoods_wifi.h` | 派生工程 | 原样复制（scan/connect/autoconnect/forget/state 等接口） |
+| `components/sdgoods_board/src/sdgoods_wifi.c` | 派生工程 | 原样复制（事件回调、退避重连、NVS 记忆、8.5dBm 限功率、射频按需点火） |
 | `main/apps/ui_wifi_page.c/.h` | 派生工程 | 只把 `ui_nav_back()` 换成 `ui_shipais_start()` |
 
 界面上：**点底部状态胶囊**进入配网页 → 列表（信号柱 / 锁）→ 密码页（字母 / 大号数字 / 符号三套键盘）→ 状态页（连接中 / 已连接显示 IP / 失败给原因码人话）。
+已连接时列表页顶部显示绿字 `Connected 192.168.1.57`。
 
 为什么不在 `main` 里自己写一套：这些坑已经在派生工程里踩完了，且**平台层的
 `sdgoods_wifi.h` 本来就承诺了这个边界**（界面不认识 `esp_wifi`，也不碰 NVS）。
@@ -21,6 +23,47 @@
 
 字体依赖：数字键盘用 `lv_font_montserrat_24/28`，已在 `sdkconfig` 打开；
 中文键面走 `cn_font_14`（平台已带）。
+
+### 1.1 开机自动回连：三个必须记住的坑
+
+参考工程是在 `main.c` 里紧跟 `sdgoods_wifi_init()` 调 `sdgoods_wifi_autoconnect()`。
+本工程一开始照抄，结果**每次开机都连不上**（凭据明明是对的）。真机日志：
+
+```
+I (1293) sdgoods_wifi: saved network: 'CU_JNS2R18 2.4G'
+I (1333) sdgoods_wifi: radio up                 ← init 里有凭据就点火
+I (4293) sdgoods_wifi: connecting to '... (secured)
+W (5313) sdgoods_wifi: connect failed: auth/handshake (reason=2)   ← 第一次必失败
+W (5313) sdgoods_wifi: will retry '...' in 60 s (slow re-arm, radio parks)
+I (10963) sdgoods_wifi: radio up                ← 第二次（connect 自己点火）
+I (11043) sdgoods_wifi: sta associated, waiting for ip               ← 70ms 就关联上了
+```
+
+结论与做法（都在 `main/apps/ui_shipais.c` 的 `wifi_autoconnect_tick()` 里）：
+
+1. **不要**在 `main.c` 里回连。射频在 init 里 `esp_wifi_start()` 之后**隔几秒**
+   再 `esp_wifi_connect()`，第一次关联必以 `reason=2 (AUTH_EXPIRE)` 失败，而平台把
+   2 归类为「凭据/握手错」⇒ 直接判 FAILED 并进 60 秒慢通道（中间还熄火省电）。
+2. 应用启动时先 `sdgoods_wifi_radio_hold(false)` 把 init 点的火关掉，让
+   `sdgoods_wifi_autoconnect()` 里的 `connect()` **自己紧邻着点火** —— 这条路径
+   70 ms 内就能 associate。改完后开机 → 见到船：**约 10 秒**（此前 30 秒以上）。
+3. 保险起见再加一层「失败快重试」：FAILED 时每 3 s 重试一次，最多 8 次；
+   次数用尽就交回平台慢通道（密码真错时不会 3 秒一次地空转射频）。
+
+实测时序（`serial_capture.py`，复位后）：
+`1.37s radio down → 4.83s 点火并 connect → 4.95s associated → 8.66s got ip → 9.87s 2048 艘船`。
+
+### 1.2 「按电源键返回」需要自己注册钩子
+
+配网页底部写着 `Power key to go back`，但平台默认的短按动作是**熄屏 + 深度睡眠**。
+参考工程在 `ui_home.c` 里注册了 `ui_app_power_short_handler()`，移植时漏了 ——
+于是电源键会把设备睡过去。本工程在 `ui_shipais.c` 注册同名钩子，做「一级一级返回」：
+
+| 当前状态 | 短按结果 |
+|---|---|
+| 浮窗打开 | 关浮窗（并清掉选中环） |
+| 配网页在前台 | 关配网页，回地球仪 |
+| 地球仪主页 | 返回 `false`，交回平台（熄屏 + 深睡，设备唯一省电入口） |
 
 ## 2. 中继地址：UDP 广播发现（不用手输 IP）
 
@@ -33,6 +76,7 @@
 - 同时向「全局广播」和「子网广播」各发一次（有些 AP 不转发 255.255.255.255）。
 - 3 秒没发现就重试；HTTP 打开失败会把 host 标记为未知，下一轮重新发现。
 - 中继侧实现见 `relay/server.js` 的「UDP 自动发现」段（`RELAY_DISCO_PORT`，默认 8766）。
+- 真机实测：拿到 IP 后 **400 ms** 就完成发现（`relay discovered: 192.168.1.5:8765`）。
 
 ## 3. 船位：二进制，不做 JSON
 
@@ -45,9 +89,24 @@
 | 接收缓冲 | **160 KB PSRAM**（50° 视野实测可达 5,200 艘 / 105 KB） |
 | 解析后缓冲 | 双缓冲 2×2048×20B（PSRAM），写完在临界区切指针 → UI 永远看到自洽快照 |
 | 请求去抖 | 800 ms 合并 + 1.2 s 最小间隔；拖动松手才请求，拖动过程不请求 |
-| 保温刷新 | 静止 60 s 一次 |
+| 保温刷新 | 静止时刷新；**间隔自适应**：瓦片没填满 2.5 s，填满后 60 s |
 | 上限 | 请求带 `max=2048`；中继按「油轮 > 货船 > 渔船 > 客船 > 其他，同级取新」裁剪 |
-| 覆盖进度 | `X-Tiles: ready/total` → 状态栏 `1234 SHIPS 18%` |
+| 覆盖进度 | **读回包协议头** `tilesTotal(u16@12) / tilesReady(u16@14)` |
+| 在线判定 | 最近一次取数成功，且未超过 2 个刷新周期；取数失败立刻置离线 |
+
+两个踩过的坑：
+
+- **别用 HTTP 响应头 `X-Tiles`**：设备侧 `esp_http_client_get_header()` 拿不到值，
+  `cov` 恒为 0，状态栏一直显示 `2048+ SHIPS 0%`。协议头里本来就有这两个字段，
+  直接读 12/14 字节偏移，少一次字符串解析也少一处跨层耦合。
+- **在线判定的阈值必须大于刷新周期**：原来写「15 s 没取到数就判离线」，而保温刷新
+  是 60 s 一次 ⇒ 每个周期有 45 秒把在线判成离线，状态栏在 `N SHIPS` 与
+  `NO RELAY` 之间反复横跳（截图复现过）。
+- 中继侧的 `tilesTotal` 分母用「实际纳入考虑的瓦片数(≤ maxTiles=240)」，
+  不是全视野瓦片数（50° 视野是 1295 片）——否则进度永远只有 0~18%，看着像没数据。
+
+状态栏文案：船数到标记上限时显示 `2048+ SHIPS`（`+` = 装不下了，不是正好 2048 艘）；
+瓦片进度 < 90% 时附带百分比（`1234 SHIPS 18%`），填满后只留船数。
 
 > ⚠️ 协议里的魔数是 u32 **小端**写出去的，实际字节是 `S I A S`；文档写作 "SAIS"。
 > 设备端两种拼法都认（`shipais_net.c`），避免以后中继改字节序时静默不认。
@@ -73,9 +132,27 @@
 | 点船 | 高亮环 + 浮窗（船名 / 类型 / 船旗 / 速度 + 航行状态 / 数据年龄 + 船长） |
 | 再点任意处 | 关浮窗 |
 | 点底部胶囊 | 进配网页 |
+| 电源键短按 | 见 1.2：关浮窗 / 关配网页 / 主页才交给平台 |
 | 顶部下滑 | 平台控制中心 |
 
 浮窗先显示 MMSI 与实时字段，`/vessel` 档案回来后再补船名与船长（异步，不卡界面）。
+
+### 5.1 🔴 画布必须声明「有意交互」
+
+`sdgoods_app_shell_bind()` 会对整棵树做手势规范化（`sdgoods_tap_normalize`），
+规则是「`lv_canvas` 一律当装饰物，清掉 CLICKABLE 让触摸穿透」。而本工程的地球
+**就是那块 canvas** —— 漏了 `sdgoods_tap_keep_interactive(s_canvas)` 的后果是：
+
+- 真机上手怎么划球都不动；
+- 连合成手势也收不到（日志只有 `synth: 6 frames`，一次 `globe: render` 都没有）。
+
+### 5.2 浮窗文案为什么用英文类型
+
+本工程的字体是**按源码字符集生成的子集字体**（`tools/gen_fonts.py` 扫源码），
+运行期才出现的中文（VOC 的 `typeName`/`subType`，如「特种船」「干散货」）没有字形，
+屏上就是方框 —— 实测「船」(U+8239) 就不在 `cn_font_14/16` 与 `si_yuan_black_*` 里。
+所以浮窗的类型用本地 AIS 类型码映射（`type_text()`），英文、必然有字。
+要改成中文类型：先把这些字加进 `gen_fonts.py` 的字符集再重新生成字体。
 
 ## 6. 无触摸调试：串口命令
 
@@ -85,15 +162,26 @@
 |---|---|
 | `w` | 打开配网页 |
 | `b` | 配网页返回上一级 |
-| `i` | 打印 wifi 状态 / IP / 中继地址 / 船数 |
+| `i` | 打印 wifi 状态 / IP / 中继地址 / 船数 / 瓦片进度 |
 | `d` | 合成拖动 60 px（转球） |
-| `t` | 点屏幕中心（切档） |
+| `t` | 点屏幕中心（船群中心，通常弹浮窗） |
+| `y` | 点左下角空白海面（验「点空白 → 切档」） |
 | `h` | 选中当前视野第一艘可见船（弹浮窗） |
-| `W` + `"<ssid>\t<pass>\n"` | 串口配网（免触摸） |
+| `P` | 模拟电源键短按（生产路径，投递到 LVGL 线程执行） |
+| `W` + `HEX("<ssid>\t<pass>")` + `#` | 串口配网（免触摸） |
 
-主机侧脚本：`tools/shipais_cli.py`（`cmd` / `prov` 两个子命令）。
+主机侧脚本：`tools/shipais_cli.py`（`cmd` / `prov` 两个子命令，`--watch N` 可继续读日志）。
 
-⚠️ 覆盖弱符号意味着平台自带的 `1`..`5`/`6`/`7`/`9` 合成手势在这套固件里不可用。
+⚠️ 两个必须知道的约束：
+
+1. **覆盖弱符号 = 平台命令表整个消失**。`sdgoods_console.c` 里的 `1`..`9` 合成手势、
+   `P`（模拟电源键）、`p`（深睡）、`C/D/B`（控制中心分页）都在那张弱符号表里，
+   一旦被应用覆盖就全部不可用 —— 需要用哪个就自己补一个。`R`（重启）、`s`（截屏）、
+   `?`（能力查询）在平台的分发层，不受影响。
+2. **串口协议只能传可打印 ASCII**。分发层只把 `b >= 32 && b < 127` 交给应用钩子，
+   `TAB(9)` / `LF(10)` / `CR(13)` 在分发层就被丢掉。所以配网不能用
+   `"ssid<TAB>pass\n"` 的行协议（永远等不到换行，且**日志里连 warn 都没有**），
+   改成「十六进制负载 + `#` 结束」：载荷只含 `0-9A-F`，结束符不会冲突。
 
 ## 7. 本机联调步骤
 
@@ -102,20 +190,33 @@
 node relay/server.js --warm
 
 # 2) 烧录
-python tools/idfrun.py -B build_shipais -p COM28 -b 921600 flash
+python tools/idfrun.py -B build_shipais -p COM28 flash
 
-# 3) 配网（免触摸；凭据从文件读，不进日志）
-python tools/shipais_cli.py -p COM28 prov --from-file cred.txt
+# 3) 配网（免触摸；cred.txt = 两行：SSID / 密码，已在 .gitignore 里）
+python tools/shipais_cli.py -p COM28 prov --from-file cred.txt --watch 20
 
 # 4) 看状态
-python tools/shipais_cli.py -p COM28 cmd i
-python tools/serial_capture.py COM28 --secs 6 --reset
+python tools/shipais_cli.py -p COM28 cmd i --watch 8
 
-# 5) 交互自检 + 截屏
-python tools/shipais_cli.py -p COM28 cmd h
-python tools/screenshot_recv.py -p COM28 -t -o screenshot/pop.png -n 1
+# 5) 交互自检 + 截屏（--settle 让联网/首帧数据落地，--pre 切页后再截）
+python tools/screenshot_recv.py -p COM28 -t --settle 16 -o screenshot/globe_ships.jpg
+python tools/screenshot_recv.py -p COM28 --pre d --wait 8 --settle 16 -o screenshot/drag60.jpg
+python tools/screenshot_recv.py -p COM28 --pre y --wait 8 --settle 16 -o screenshot/span180.jpg
+python tools/screenshot_recv.py -p COM28 --pre h --wait 6 --settle 22 -o screenshot/popup.jpg
+python tools/screenshot_recv.py -p COM28 --pre w --wait 6 --settle 20 -o screenshot/wifi_connected.jpg
+python tools/screenshot_recv.py -p COM28 --pre wP --wait 8 --settle 20 -o screenshot/power_back.jpg
 ```
 
+### 7.1 🔴 串口工具的两个通用坑（所有脚本都踩过）
+
+1. **不要碰 DTR/RTS**。这块 USB-Serial/JTAG 上，`open()` 之后再给 `dtr`/`rts`
+   赋值（哪怕赋 `True`/`False`）都会产生电平跳变 ⇒ `rst:0x15 USB_UART_CHIP_RESET`。
+   于是「截当前屏」变成「截开机首屏」（每次 MD5 完全一样），「发命令」变成
+   「字符落在 bootloader 阶段被丢掉」。
+2. **关句柄也会复位芯片**。所以「上一次脚本刚跑完」= 「芯片刚开始重启」。
+   发命令/截屏前必须先等控制台就绪（看到 `bsp-console: ready`，或串口安静 0.9 s），
+   否则命令必丢。三个脚本都已按这个口径实现（`wait_console()` / `wait_console_ready()`）。
+
 PC 侧还可以不开板子先验数据与投影：
-`python tools/ships_preview.py .tmp/s.bin --lat 26.6 --lon 56.5 --span 50`
+`python tools/ships_preview.py <回包文件> --lat 26.6 --lon 56.5 --span 50`
 （用中继真实回包，复算与固件完全相同的正交投影）。

@@ -75,6 +75,11 @@ static volatile float s_req_lat, s_req_lon, s_req_span;
 static volatile int64_t s_req_at;
 static int64_t s_last_fetch;
 static int64_t s_last_discover;
+/* 保温刷新间隔：默认 REFRESH_US(60s)。瓦片还没填满时自动缩短到 2.5s，
+ * 好让「转到一片新海域」后船位尽快补出来 —— 否则拖完一次要等一分钟才见船。
+ * 判据用 coverage 而不是船数：空旷大洋上本来就是 0 艘船，若按船数缩短间隔会
+ * 变成永远 2.5s 一次地空转；而那种地方瓦片很快填满(cov→100)，自然回到 60s。 */
+static int64_t s_refresh_us;
 static volatile uint32_t s_vessel_want;
 static shipais_vessel_t s_vessel;        /* 最近一条档案（单条足够：同一时刻只有一个浮窗） */
 static SemaphoreHandle_t s_vessel_lock;
@@ -231,12 +236,22 @@ static int fetch_ships(float lat, float lon, float span)
         }
         total = got;
 
-        /* X-Tiles: "ready/total" —— 这是加载进度，不是「这里没船」 */
-        char *tv = NULL;
-        if (esp_http_client_get_header(cli, "X-Tiles", &tv) == ESP_OK && tv) {
-            int ready = 0, all = 0;
-            if (sscanf(tv, "%d/%d", &ready, &all) == 2 && all > 0) {
+        /* 瓦片进度直接读**回包协议头**（u16 @12 tilesTotal / @14 tilesReady），
+         * 不再依赖 HTTP 响应头 X-Tiles —— 实测 esp_http_client_get_header() 在这条
+         * 路径上拿不到值（设备端 cov 一直是 0%），而协议头本来就有这两个字段，
+         * 少一次字符串解析、也少一处跨层耦合。
+         * 语义：这是「这一屏的瓦片填了多少」，不是「这里没船」。 */
+        if (got >= 32) {
+            const int all   = (int)(s_rx[12] | (s_rx[13] << 8));
+            const int ready = (int)(s_rx[14] | (s_rx[15] << 8));
+            if (all > 0) {
                 cov = (ready * 100) / all;
+                if (ready > 0 && cov == 0) {
+                    cov = 1;            /* 有一片算 1%，别显示成「没数据」 */
+                }
+                if (cov > 100) {
+                    cov = 100;
+                }
             }
         }
 
@@ -269,6 +284,8 @@ static int fetch_ships(float lat, float lon, float span)
             s_buf_idx ^= 1;
             publish(dst, count, cov);
             n_ships = count;
+            /* 瓦片没填满 → 下一轮 2.5s 后就补；填满了 → 回到 60s 保温 */
+            s_refresh_us = (cov < 60) ? 2500 * 1000 : REFRESH_US;
         } else {
             ESP_LOGW(TAG, "ships: status=%d bytes=%d magic=%02x%02x%02x%02x v=%d",
                      status, got, p[0], p[1], p[2], p[3], p[4]);
@@ -387,15 +404,11 @@ static void net_task(void *arg)
                 now - s_last_fetch > 500 * 1000) {
                 s_req_pending = false;
                 float lat = s_req_lat, lon = s_req_lon, span = s_req_span;
-                if (fetch_ships(lat, lon, span) >= 0) {
-                    s_online = true;
-                }
+                s_online = (fetch_ships(lat, lon, span) >= 0);
                 s_last_fetch = esp_timer_get_time();
-            } else if (now - s_last_fetch > REFRESH_US) {
-                /* ② 静止时 60 秒一次保温刷新 */
-                if (fetch_ships(s_req_lat, s_req_lon, s_req_span) >= 0) {
-                    s_online = true;
-                }
+            } else if (now - s_last_fetch > s_refresh_us) {
+                /* ② 静止保温刷新（间隔自适应，见 s_refresh_us 的注释） */
+                s_online = (fetch_ships(s_req_lat, s_req_lon, s_req_span) >= 0);
                 s_last_fetch = esp_timer_get_time();
             }
 
@@ -407,8 +420,11 @@ static void net_task(void *arg)
             }
         }
 
-        /* 断链判定：8 秒没成功过就当离线（界面据此显示 OFFLINE） */
-        if (s_online && now - s_last_fetch > 15LL * 1000 * 1000) {
+        /* 断链判定：只有在「远超一个刷新周期都没成功过」时才判离线。
+         * 🔴 阈值必须大于 REFRESH_US(60s)。原来写的是 15s，而保温刷新 60s 一次，
+         *    于是每个周期里有 45 秒把在线判成离线 —— 状态栏在 "N SHIPS" 和
+         *    "NO RELAY" 之间反复横跳（2026-11-26 真机截图复现）。 */
+        if (s_online && now - s_last_fetch > 2 * REFRESH_US) {
             s_online = false;
         }
 
@@ -438,6 +454,7 @@ void shipais_net_start(void)
     s_req_lat = 26.6f;
     s_req_lon = 56.5f;
     s_req_span = 50.0f;
+    s_refresh_us = REFRESH_US;
     s_task_up = true;
     /* 栈 6KB：HTTP 客户端 + TLS 用不到（纯 http），6KB 留足余量。
      * 优先级 4 < LVGL 任务，抢不到 CPU 时就让界面先跑。 */
@@ -460,7 +477,9 @@ const shipais_ship_t *shipais_net_ships(int *n)
     const shipais_ship_t *p;
     int cnt;
     taskENTER_CRITICAL(&s_mux);
-    p = s_pub;
+    /* s_pub 是 volatile（会被另一个任务在临界区里改写）；这里显式去掉限定符，
+     * 因为返回值是「给调用方看的快照指针」，调用方只读不写。 */
+    p = (const shipais_ship_t *)s_pub;
     cnt = s_pub_n;
     taskEXIT_CRITICAL(&s_mux);
     if (n) {

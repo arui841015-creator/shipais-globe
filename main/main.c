@@ -110,6 +110,12 @@ void app_main(void)
     ESP_ERROR_CHECK(sdgoods_ble_init());
     ESP_ERROR_CHECK(sdgoods_audio_init());
 
+    /* 开机自动回连**不在**这里做：见 main/apps/ui_shipais.c 的 wifi_autoconnect_tick()。
+     * 实测（2026-11-26 真机）在 main 里紧接着 wifi_init 就 autoconnect，会以
+     * reason=2 (AUTH_EXPIRE) 失败 —— 射频刚起来、STA 还没扫完信道，auth 帧打不通；
+     * 平台把 2 当「凭据错」判 FAILED 并进 30 秒慢通道，于是开机要等半分钟才有船。
+     * 改成应用层在首屏起来之后延迟发起，并且失败后快重试。 */
+
     /* 中文 fallback 已在编译期写入 si_yuan 图标字体的 .fallback 字段
        （见 components/sdgoods_board/fonts/si_yuan_black_icon_*.c），
        不可在运行时写 const 字体结构体，否则会触发 ESP32 flash Cache 错误。 */

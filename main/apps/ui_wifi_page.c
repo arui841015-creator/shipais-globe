@@ -39,6 +39,7 @@
 #include "lvgl.h"
 
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "sdgoods_i18n.h"      /* SDG_T：界面文案中英切换 */
 #include "sdgoods_tap.h"       /* 点按位移守卫：滑列表时不会误触发某一项 */
 #include "sdgoods_swipe_back.h"

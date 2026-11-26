@@ -22,6 +22,11 @@ managed_components/
 .idea/
 .DS_Store
 
+# ---- 本地配网凭据（tools/shipais_cli.py prov --from-file 读的那个两行文件） ----
+# 第一行 SSID、第二行 Wi-Fi 密码：**绝对不能进版本库**。
+cred.txt
+*.cred.txt
+
 # ---- 打包产物（由 tools/pack_app.py 导出；*.bin 已在上方被排除） ----
 dist/
 

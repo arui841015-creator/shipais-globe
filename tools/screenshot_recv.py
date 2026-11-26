@@ -219,12 +219,9 @@ def open_port(port, baud):
         print('提示：请先关闭 idf.py monitor / 串口助手；端口号可用 `ls /dev/cu.usbmodem*` 查看',
               file=sys.stderr)
         return None
-    # 保持 EN 高电平，避免打开串口瞬间把设备复位（与工程里既有脚本一致）
-    try:
-        ser.dtr = True
-        ser.rts = True
-    except Exception:
-        pass
+    # ⚠️ 不要动 DTR/RTS：在这块 USB-Serial/JTAG 上，open 之后再给 dtr/rts 赋值
+    # （哪怕是 True）都会让芯片 rst:0x15 复位 —— 于是"截当前屏"实际截到的是刚开机
+    # 的首屏（每次 MD5 完全一样），表现得像截屏坏了。默认 open 就行。
     return ser
 
 
@@ -237,7 +234,30 @@ def out_path_for(base, index, count, ext):
     return '%s_%d%s' % (root, index, old or ext)
 
 
-def run(port, baud, count, out, timeout_sec, trigger, pre=None, pre_wait=1.5):
+def wait_console_ready(ser, timeout=8.0, quiet=0.9):
+    """等设备控制台就绪再发 's'（否则触发字符落在 bootloader 阶段被丢掉）。
+
+    ⚠️ 这块 USB-Serial/JTAG 在**关闭句柄**时会让芯片复位（rst:0x15），所以
+    "上一次脚本刚跑完" = "芯片刚开始重启"。下一次脚本一打开就发 's'，字符会丢，
+    表现出来像"截屏没反应/截到开机首屏"。判定就绪：看到平台横幅
+    `bsp-console: ready`，或串口连续 quiet 秒无输出（芯片早就在跑）。
+    """
+    buf = bytearray()
+    t_end = time.time() + timeout
+    last = time.time()
+    while time.time() < t_end:
+        chunk = ser.read(1024)
+        if chunk:
+            buf.extend(chunk)
+            last = time.time()
+            if b'bsp-console: ready' in buf:
+                return True
+        elif time.time() - last > quiet:
+            return True
+    return False
+
+
+def run(port, baud, count, out, timeout_sec, trigger, pre=None, pre_wait=1.5, settle=0.0):
     ser = open_port(port, baud)
     if ser is None:
         return 2
@@ -250,6 +270,17 @@ def run(port, baud, count, out, timeout_sec, trigger, pre=None, pre_wait=1.5):
     shots = 0
     print('监听 %s（%d baud）' % (port, baud))
     print("等串口触发；用 -t 可让脚本自动向串口发 's'")
+
+    if wait_console_ready(ser):
+        print('设备控制台已就绪')
+    else:
+        print('⚠️ 未等到控制台就绪横幅，继续尝试')
+
+    # --settle：先让「联网 → 发现中继 → 首帧数据」走完。顺序很重要 —— 必须在 --pre
+    #           之前，否则切过去的页面里 0 艘船（每次脚本关端口都会让设备重启一遍）。
+    if settle > 0:
+        print('等 %.1fs 让数据落地' % settle)
+        time.sleep(settle)
 
     # --pre：先发切换字符（固件里的串口调试命令），等页面渲染好，随后由下面的
     #        trigger 逻辑发 's' 截屏。这样才能截到控制中心 / 二级页这类非首屏 UI。
@@ -484,6 +515,8 @@ def main():
                     help="先发送该切换字符（固件串口调试命令，如启动器的 c/d/b），等 --wait 秒后再触发截屏")
     ap.add_argument('--wait', type=float, default=1.5,
                     help='--pre 之后等待渲染的秒数（默认 1.5）')
+    ap.add_argument('--settle', type=float, default=0.0,
+                    help='控制台就绪后、触发截屏前额外等待的秒数（等联网/首帧数据落地）')
     ap.add_argument('--caps', action='store_true', help="查询固件支持的基础能力（串口发 '?'）")
     ap.add_argument('--timeout', type=float, default=120.0, help='等待超时秒数（默认 120）')
     ap.add_argument('--selftest', action='store_true', help='不需要设备，自检解析与 PNG 写出')
@@ -494,7 +527,7 @@ def main():
     if args.caps:
         return query_caps(args.port, args.baud, args.timeout)
     return run(args.port, args.baud, args.count, args.out, args.timeout, args.trigger,
-               args.pre, args.wait)
+               args.pre, args.wait, args.settle)
 
 
 if __name__ == '__main__':

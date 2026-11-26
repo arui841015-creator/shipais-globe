@@ -21,7 +21,7 @@
 | 头 | 说明 |
 |---|---|
 | `X-Ships` | 本次返回的船数（= body 里的 count） |
-| `X-Tiles` | `已取到/共需要`，如 `8/119`。**这是"加载进度"** |
+| `X-Tiles` | `已取到/本次考虑`，如 `8/240`。**这是"加载进度"**（分母是 `maxTiles` 截断后的片数，不是全视野片数，见 5.2） |
 | `X-Queued` | 后台还在补多少片 |
 | `X-Flags` | 三位标志：`截断``过期``失败`，如 `010` |
 | `X-Capped` | `1` = 本次因 `max` 裁剪过 |
@@ -37,7 +37,7 @@
 5     u8     flags       bit0=结果被截断  bit1=含过期瓦片  bit2=部分瓦片失败
 6     u16    count       记录数 N
 8     u32    baseTime    服务端 unix 秒（可用来校正设备时钟）
-12    u16    tilesTotal  本视野需要多少片
+12    u16    tilesTotal  本视野**本次纳入考虑**的片数（= min(全视野片数, maxTiles=240)）
 14    u16    tilesReady  其中已取到数据的有多少片
 16    i32    latE5       视野中心纬度 ×1e5
 20    i32    lonE5       视野中心经度 ×1e5
@@ -149,9 +149,11 @@
 ### 5.1 何时请求
 
 - 开机、双击切档、拖动松手后（**debounce 500ms**，拖动过程中不要请求）
-- 定时刷新：静止时 60 秒一次
+- 定时刷新：静止时刷新；**间隔自适应** —— 上一包 `tilesReady/tilesTotal < 60%` 时
+  2.5 秒后再取（转到新海域能快速补齐），填满后回到 60 秒保温。
+  判据用进度而不是船数：空旷大洋本来就是 0 艘船，按船数缩短间隔会变成永久空转。
 
-### 5.2 如何用 `X-Tiles`
+### 5.2 如何用 `X-Tiles` / `tilesReady/tilesTotal`
 
 ```
 progress = tilesReady / tilesTotal
@@ -159,6 +161,14 @@ progress = tilesReady / tilesTotal
 - `< 0.15`：整球半透明 + "正在载入"
 - `0.15..0.9`：正常绘制，底部提示"N%"
 - `>= 0.9`：不显示提示
+
+🔴 **分母必须是 `min(全视野片数, maxTiles)`**。`tilesFor()` 会按到视野中心的距离排序后
+截断到 `maxTiles`（默认 240），而 `tilesReady` 也只在这 240 片里数。50° 视野的真实
+瓦片数是 1295 片 —— 若拿它当分母，进度永远只有 0~18%，设备状态栏就一直显示 `0%`，
+看着像"没数据"。改成 240 后进度能一路涨到 100%。
+
+🔴 **设备侧请读 body 头部的 `tilesTotal/tilesReady`，不要读 HTTP 头 `X-Tiles`**：
+实测 ESP-IDF 的 `esp_http_client_get_header()` 在这条路径上拿不到值（设备端 cov 恒为 0）。
 
 **绝不能把 "tilesReady < tilesTotal" 画成"这里没船"** —— 这是两个完全不同的事实。
 

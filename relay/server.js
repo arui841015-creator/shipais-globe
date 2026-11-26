@@ -181,6 +181,12 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
   const t0 = Date.now();
   const tiles = tilesFor(lat, lon, span, CFG.maxTiles);
   const totalNeeded = tiles.total || tiles.length;
+  /* 分母用「实际纳入考虑的瓦片数」(<= maxTiles)，不是全视野瓦片数。
+   * 原因：tilesFor 会按到视野中心的距离排序后截断到 maxTiles(240)，而 ready 也只
+   * 在这 240 片里数；若分母写成 1295（50° 视野的真实瓦片数），进度永远只有 0~18%，
+   * 设备端状态栏就会一直显示 "0%"，看着像没数据。分母换成 240 后，
+   * ready/240 才是「这一屏填了多少」的真实进度，能一路涨到 100%。 */
+  const considered = tiles.length;
 
   // 需要拉取的瓦片（不新鲜）
   const need = tiles.filter((t) => !fresh(cache.get(t.key)));
@@ -251,7 +257,7 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
     lat,
     lon,
     span,
-    tilesTotal: totalNeeded,
+    tilesTotal: considered,
     tilesReady: ready,
     truncated: !!tiles.truncated,
     stale,
@@ -262,7 +268,8 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
     buf,
     count,
     maxAge,
-    tilesTotal: totalNeeded,
+    tilesTotal: considered,
+    tilesNeeded: totalNeeded,
     tilesReady: ready,
     queued: bgQueue.size,
     truncated: !!tiles.truncated,
