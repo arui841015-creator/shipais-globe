@@ -37,11 +37,16 @@
 #include "lvgl.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "sdgoods_board.h"   /* 平台层全部能力：屏 / 触摸 / 音频 / 框架 / 栅格常量 */
 
 #include "shipais_globe.h"
+#include "shipais_net.h"
+#include "sdgoods_tap.h"      /* sdgoods_tap_bind：点按位移守卫（拖动转球时不会误触发） */
+#include "ui_wifi_page.h"     /* 配网页（移植自 VibecodingPet 派生工程） */
 
 LV_FONT_DECLARE(si_yuan_black_icon_16);
+LV_FONT_DECLARE(si_yuan_black_icon_14);
 
 static const char *TAG = "shipais";
 
@@ -56,6 +61,21 @@ static const float SPAN_LEVELS[] = {50.0f, 180.0f};
 static lv_obj_t *s_scr;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_status;
+static sdgoods_tap_ctx_t s_status_ctx;
+static sdgoods_tap_ctx_t s_pop_ctx;
+static uint8_t s_shown_wifi;        /* 上次画状态栏时的 wifi 状态，变了才重设文字 */
+
+/* ---- 船位与浮窗 ---- */
+#define MARK_MAX 2048
+static shipais_marker_t *s_marks;          /* 48KB，PSRAM：从网络快照转成球面标记 */
+static const shipais_ship_t *s_last_pub;   /* 上次已转成标记的那份快照（指针变了才重建） */
+static int  s_last_count;
+static int  s_sel = -1;                    /* 当前选中的船（下标进 s_marks） */
+static lv_obj_t *s_pop;                    /* 浮窗（选中时创建，关闭时删除） */
+static lv_obj_t *s_pop_lbl[4];
+static uint32_t s_pop_mmsi;
+static int64_t s_net_poll_us;
+static bool s_shown_online;
 static uint16_t *s_fb;             /* 360*360 RGB565，PSRAM */
 
 static shipais_view_t s_view = {
@@ -90,14 +110,263 @@ static void render_status(void)
     /* 纯 ASCII：本工程裁剪掉了中文字库，写中文/度数符号都会变方框。
      * ⚠️ 顺序要紧：先设字体，再 set_text，最后把宽度重置为「随内容」——
      *    反过来会让 LVGL 按旧字体算出的宽度把新文字裁掉（实测 "50" 只剩一横）。 */
-    lv_label_set_text(s_status, "VOC OFFLINE");
+    /* 纯 ASCII：本工程裁剪掉了中文字库，写中文/度数符号都会变方框。
+     * ⚠️ 顺序要紧：先设字体，再 set_text，最后把宽度重置为「随内容」——
+     *    反过来会让 LVGL 按旧字体算出的宽度把新文字裁掉（实测 "50" 只剩一横）。 */
+    const sdgoods_wifi_state_t st = sdgoods_wifi_state();
+    s_shown_wifi = (uint8_t)st;
+    s_shown_online = shipais_net_online();
+    char buf[40];
+    if (st == SDGOODS_WIFI_ST_CONNECTED) {
+        if (shipais_net_online()) {
+            const int n = shipais_globe_marker_count();
+            const int cov = shipais_net_coverage();
+            if (cov < 90) {
+                snprintf(buf, sizeof(buf), "%d SHIPS %d%%", n, cov);
+            } else {
+                snprintf(buf, sizeof(buf), "%d SHIPS", n);
+            }
+        } else {
+            snprintf(buf, sizeof(buf), "NO RELAY");
+        }
+    } else if (st == SDGOODS_WIFI_ST_CONNECTING) {
+        snprintf(buf, sizeof(buf), "WIFI CONNECTING");
+    } else {
+        snprintf(buf, sizeof(buf), "TOUCH FOR WIFI");
+    }
+    lv_label_set_text(s_status, buf);
     lv_obj_set_style_text_font(s_status, &si_yuan_black_icon_16, 0);
     lv_obj_set_width(s_status, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_color(s_status,
+        (st == SDGOODS_WIFI_ST_CONNECTED) ? lv_color_make(0x8F, 0xD1, 0x8F)
+                                          : lv_color_make(0xC8, 0xB0, 0x86), 0);
+}
+
+
+/* ---------------------------------------------------------------------------
+ * 船位快照 → 球面标记
+ *   网络任务每 60 秒（或用户拖动后）换一次快照，且每次换的是**另一个缓冲的指针**，
+ *   所以「指针变了」就是最便宜的变更信号，不需要额外的版本号或锁。
+ * ------------------------------------------------------------------------- */
+static void popup_close(void);
+
+static void sync_markers(void)
+{
+    int n = 0;
+    const shipais_ship_t *pub = shipais_net_ships(&n);
+    if (pub == s_last_pub) {
+        return;
+    }
+    s_last_pub = pub;
+    s_last_count = n;
+
+    if (!s_marks) {
+        s_marks = heap_caps_malloc((size_t)MARK_MAX * sizeof(*s_marks), MALLOC_CAP_SPIRAM);
+        if (!s_marks) {
+            ESP_LOGE(TAG, "marker buffer alloc failed");
+            return;
+        }
+    }
+    if (n > MARK_MAX) {
+        n = MARK_MAX;
+    }
+    for (int i = 0; i < n; i++) {
+        s_marks[i].lat = (float)pub[i].latE7 / 1e7f;
+        s_marks[i].lon = (float)pub[i].lonE7 / 1e7f;
+        s_marks[i].sog = pub[i].sogE1;
+        s_marks[i].cog = pub[i].cogE1;
+        s_marks[i].type = pub[i].type;
+        s_marks[i].navstat = pub[i].navstat;
+        s_marks[i].age15 = pub[i].age15;
+        s_marks[i].mmsi = pub[i].mmsi;
+    }
+    shipais_globe_set_markers(s_marks, n);
+    s_sel = -1;
+    popup_close();
+    render_frame(1);
+    render_status();
+}
+
+/* ---------------------------------------------------------------------------
+ * 浮窗（点船弹出）
+ *
+ * 用 4 行静态 label 拼一张卡片，而不是 lv_table：圆屏上表格的内边距会把
+ * 240px 的可用宽度吃掉一半。卡片本身可点（点它 = 关闭），空处也点 = 关闭。
+ * ------------------------------------------------------------------------- */
+static const char *type_text(uint8_t t, char *buf, size_t cap)
+{
+    if (t == 30)                     snprintf(buf, cap, "FISHING");
+    else if (t >= 80 && t <= 89)     snprintf(buf, cap, "TANKER");
+    else if (t >= 70 && t <= 79)     snprintf(buf, cap, "CARGO");
+    else if (t >= 60 && t <= 69)     snprintf(buf, cap, "PASSENGER");
+    else if (t >= 31 && t <= 32)     snprintf(buf, cap, "TUG");
+    else if (t == 35)                snprintf(buf, cap, "MILITARY");
+    else if (t == 36 || t == 37)     snprintf(buf, cap, "PLEASURE");
+    else if (t == 0 || t == 0xFF)    snprintf(buf, cap, "UNKNOWN");
+    else                             snprintf(buf, cap, "TYPE %u", (unsigned)t);
+    return buf;
+}
+
+static const char *nav_text(uint8_t s)
+{
+    switch (s) {
+    case 0:  return "under way";
+    case 1:  return "at anchor";
+    case 2:  return "not under command";
+    case 3:  return "restricted";
+    case 4:  return "constrained by draught";
+    case 5:  return "moored";
+    case 6:  return "aground";
+    case 7:  return "fishing";
+    case 8:  return "under way sailing";
+    default: return "unknown";
+    }
+}
+
+static void popup_render(void)
+{
+    if (!s_pop || s_sel < 0 || s_sel >= shipais_globe_marker_count()) {
+        return;
+    }
+    const shipais_marker_t *m = &s_marks[s_sel];
+    char l0[48], l1[48], l2[48], l3[48];
+    char tb[24];
+
+    shipais_vessel_t v;
+    if (shipais_net_vessel(m->mmsi, &v) && v.name[0]) {
+        snprintf(l0, sizeof(l0), "%s", v.name);
+    } else {
+        snprintf(l0, sizeof(l0), "MMSI %lu", (unsigned long)m->mmsi);
+    }
+
+    const char *tn = (shipais_net_vessel(m->mmsi, &v) && v.type_name[0])
+                   ? v.type_name : type_text(m->type, tb, sizeof(tb));
+    if (shipais_net_vessel(m->mmsi, &v) && v.flag[0]) {
+        snprintf(l1, sizeof(l1), "%s  %s", tn, v.flag);
+    } else {
+        snprintf(l1, sizeof(l1), "%s", tn);
+    }
+
+    if (m->sog != 0xFFFF && m->sog < 1023) {
+        snprintf(l2, sizeof(l2), "%.1f kn  %s",
+                 (double)((float)m->sog / 10.0f), nav_text(m->navstat));
+    } else {
+        snprintf(l2, sizeof(l2), "%s", nav_text(m->navstat));
+    }
+
+    const int age_s = (m->age15 == 255) ? -1 : (int)m->age15 * 15;
+    char ageb[16];
+    if (age_s < 0) {
+        snprintf(ageb, sizeof(ageb), "age --");
+    } else if (age_s < 60) {
+        snprintf(ageb, sizeof(ageb), "age %ds", age_s);
+    } else {
+        snprintf(ageb, sizeof(ageb), "age %dm", age_s / 60);
+    }
+    if (shipais_net_vessel(m->mmsi, &v) && v.length > 0) {
+        snprintf(l3, sizeof(l3), "%s  %dm", ageb, (int)v.length);
+    } else {
+        snprintf(l3, sizeof(l3), "%s", ageb);
+    }
+
+    lv_label_set_text(s_pop_lbl[0], l0);
+    lv_label_set_text(s_pop_lbl[1], l1);
+    lv_label_set_text(s_pop_lbl[2], l2);
+    lv_label_set_text(s_pop_lbl[3], l3);
+}
+
+static void on_popup_tap(void *ud)
+{
+    (void)ud;
+    popup_close();
+    s_sel = -1;
+    shipais_globe_select(-1);
+    render_frame(1);
+}
+
+static void popup_show(int idx)
+{
+    popup_close();
+    if (!s_marks || idx < 0) {
+        return;
+    }
+    s_sel = idx;
+    shipais_globe_select(idx);
+    shipais_net_request_vessel(s_marks[idx].mmsi);
+    render_frame(1);                 /* 先画出高亮环，卡片随后压上去 */
+
+    s_pop = lv_obj_create(s_scr);
+    lv_obj_remove_style_all(s_pop);
+    lv_obj_set_size(s_pop, 300, 150);
+    lv_obj_align(s_pop, LV_ALIGN_CENTER, 0, 6);
+    lv_obj_set_style_radius(s_pop, 14, 0);
+    lv_obj_set_style_bg_color(s_pop, lv_color_hex(0x14100C), 0);
+    lv_obj_set_style_bg_opa(s_pop, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(s_pop, 2, 0);
+    lv_obj_set_style_border_color(s_pop, lv_color_hex(0xB08A4A), 0);
+    lv_obj_set_style_pad_all(s_pop, 12, 0);
+    lv_obj_clear_flag(s_pop, LV_OBJ_FLAG_SCROLLABLE);
+
+    static const lv_coord_t ys[4] = { 4, 38, 70, 100 };
+    for (int i = 0; i < 4; i++) {
+        s_pop_lbl[i] = lv_label_create(s_pop);
+        lv_obj_set_style_text_font(s_pop_lbl[i],
+                                   i == 0 ? &si_yuan_black_icon_16 : &si_yuan_black_icon_14, 0);
+        lv_obj_set_style_text_color(s_pop_lbl[i],
+                                    i == 0 ? lv_color_hex(0xF2E2BC)
+                                           : (i == 3 ? lv_color_hex(0x8C8474) : lv_color_hex(0xC9BFA6)), 0);
+        lv_label_set_long_mode(s_pop_lbl[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(s_pop_lbl[i], 272);
+        lv_obj_set_pos(s_pop_lbl[i], 4, ys[i]);
+        lv_label_set_text(s_pop_lbl[i], "");
+        lv_obj_clear_flag(s_pop_lbl[i], LV_OBJ_FLAG_CLICKABLE);
+    }
+    popup_render();
+    sdgoods_tap_bind(s_pop, &s_pop_ctx, on_popup_tap, NULL);
+}
+
+static void popup_close(void)
+{
+    if (s_pop) {
+        lv_obj_del(s_pop);
+        s_pop = NULL;
+        for (int i = 0; i < 4; i++) {
+            s_pop_lbl[i] = NULL;
+        }
+    }
+    s_pop_mmsi = 0;
+}
+
+/* 串口 'h'：选中当前视野里第一艘可见船 —— 命中与浮窗的自检入口 */
+void ui_shipais_dbg_tap_first_ship(void)
+{
+    int n = shipais_globe_marker_count();
+    for (int i = 0; i < n; i++) {
+        int x, y;
+        if (shipais_globe_marker_screen(i, &x, &y)) {
+            ESP_LOGI(TAG, "dbg: select ship #%d mmsi=%lu at (%d,%d)", i,
+                     (unsigned long)s_marks[i].mmsi, x, y);
+            popup_show(i);
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "dbg: no visible ship in this view");
 }
 
 /* ---------------------------------------------------------------------------
  * 手势
  * ------------------------------------------------------------------------- */
+/* 点底部胶囊 → 配网页。配网页自己建屏幕、自己绑滑动返回，关页时回调
+ * ui_shipais_start() 回到这里（见 ui_wifi_page.c 的 close）。 */
+static void on_status_tap(void *ud)
+{
+    (void)ud;
+    if (ui_wifi_page_is_open()) {
+        return;
+    }
+    ui_wifi_page_show();
+}
+
 static void on_globe_event(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -130,14 +399,34 @@ static void on_globe_event(lv_event_t *e)
     }
 
     if (code == LV_EVENT_RELEASED) {
-        if (s_touching && s_drag_dist < SDGOODS_TAP_SLOP) {
-            s_level = (s_level + 1) % SPAN_N;      /* 轻点：切换档位 */
-            s_view.span = SPAN_LEVELS[s_level];
-            ESP_LOGI(TAG, "zoom -> span %.0f", s_view.span);
+        const bool tap = (s_touching && s_drag_dist < SDGOODS_TAP_SLOP);
+        s_touching = false;
+        if (tap) {
+            lv_indev_t *indev = lv_indev_get_act();
+            lv_point_t pt = { 0, 0 };
+            if (indev) {
+                lv_indev_get_point(indev, &pt);
+            }
+            if (s_pop) {
+                popup_close();                 /* 浮窗开着：先关它（点哪都算关） */
+                s_sel = -1;
+                shipais_globe_select(-1);
+            } else {
+                const int hit = shipais_globe_hit(pt.x, pt.y);
+                if (hit >= 0) {
+                    popup_show(hit);           /* 点中船：浮窗 */
+                } else {
+                    s_level = (s_level + 1) % SPAN_N;   /* 点空白：切档 */
+                    s_view.span = SPAN_LEVELS[s_level];
+                    ESP_LOGI(TAG, "zoom -> span %.0f", s_view.span);
+                    shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
+                }
+            }
             render_status();
         }
-        s_touching = false;
         render_frame(1);           /* 松手补一帧全分辨率 */
+        /* 拖动/缩放后重新取数（任务侧还会再按 800ms 去抖一次） */
+        shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
         return;
     }
 }
@@ -165,6 +454,8 @@ void ui_shipais_start(void)
     }
 
     shipais_globe_init();
+    shipais_net_start();
+    shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
 
     if (!s_fb) {
         s_fb = heap_caps_malloc((size_t)SCR_W * SCR_H * 2, MALLOC_CAP_SPIRAM);
@@ -190,7 +481,8 @@ void ui_shipais_start(void)
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_RELEASED, NULL);
 
-    /* 底部状态胶囊：宽度自适应文字，落在圆内（y=318 处圆弦半宽约 118px） */
+    /* 底部状态胶囊：宽度自适应文字，落在圆内（y=318 处圆弦半宽约 118px）。
+     * 它同时是配网入口：没有它，设备第一次上电没有任何办法告诉它连哪个 AP。 */
     s_status = lv_label_create(s_scr);
     lv_obj_set_style_text_color(s_status, lv_color_make(0xAA, 0xC6, 0xB2), 0);
     lv_obj_set_style_bg_color(s_status, lv_color_make(0x10, 0x14, 0x12), 0);
@@ -200,6 +492,9 @@ void ui_shipais_start(void)
     lv_obj_set_style_pad_ver(s_status, 2, 0);
     render_status();
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_MID, 0, -26);
+    lv_obj_set_ext_click_area(s_status, 14);        /* 文字只有 16px 高，四周补热区 */
+    sdgoods_tap_keep_interactive(s_status);         /* 平台的装饰物穿透会清 CLICKABLE */
+    sdgoods_tap_bind(s_status, &s_status_ctx, on_status_tap, NULL);
 
     lv_scr_load(s_scr);
 
@@ -223,5 +518,39 @@ void ui_shipais_poll(void)
 {
     if (!s_scr) {
         return;   /* 不在前台 */
+    }
+    if (ui_wifi_page_is_open()) {
+        ui_wifi_page_poll();     /* 扫描结果落地 / 连接状态刷新 */
+        return;
+    }
+
+    const int64_t now = esp_timer_get_time();
+    if (now - s_net_poll_us < 250 * 1000) {
+        return;                  /* 4Hz 足够；每帧做这些等于白烧 CPU */
+    }
+    s_net_poll_us = now;
+
+    const bool online_before = s_shown_online;
+    sync_markers();              /* 指针变了才重建 + 重绘 */
+
+    if (s_pop && s_sel >= 0) {
+        static uint32_t last_mmsi;
+        const uint32_t mmsi = s_marks[s_sel].mmsi;
+        if (mmsi != last_mmsi) {
+            last_mmsi = mmsi;    /* 换了船：等档案回来再刷一次文字 */
+        }
+        shipais_vessel_t v;
+        static bool had;
+        const bool ready = shipais_net_vessel(mmsi, &v);
+        if (ready != had) {
+            had = ready;
+            popup_render();
+        }
+    }
+
+    if (s_status &&
+        ((uint8_t)sdgoods_wifi_state() != s_shown_wifi ||
+         shipais_net_online() != online_before)) {
+        render_status();         /* 连上/断开、船数变化时同步状态栏 */
     }
 }

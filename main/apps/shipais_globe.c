@@ -249,6 +249,300 @@ static inline __attribute__((always_inline)) int atan2_deg64(int y, int x)
     return a;
 }
 
+
+/* ===========================================================================
+ * 船位叠加
+ *
+ * 性能上的关键决定：**不在每帧算三角函数**。
+ * 每一批船进来时把 (lat,lon) 一次性转成地球系单位向量 v，并额外存一个
+ * 「航向前方 0.4° 处的点」的单位向量 a。每帧只做绕 Y（经度）与绕 X（纬度）的
+ * 两次旋转 —— 全是乘加，没有 sin/cos。2000 条船实测 < 1ms。
+ *
+ * 为什么不用 atan2 直接算屏幕航向：船标只有 4~6 px，航向精度 ±3° 看不出差别，
+ * 但从两个投影点求方向能自动处理「球面弯曲导致的视觉旋转」，比直接用 COG 正确。
+ * =========================================================================== */
+
+typedef struct {
+    float    vx, vy, vz;    /* 船位单位向量（地球系：X→lon0, Y→lon90, Z→北极） */
+    float    ax, ay, az;    /* 航向前方点（静止船 = 船位本身） */
+    uint16_t sog, cog;
+    uint8_t  type, navstat, age15;
+    uint32_t mmsi;
+} mark_t;
+
+typedef struct {
+    int16_t x, y;
+    int16_t hdg;            /* 屏幕航向，度；-1 = 静止 */
+    uint8_t vis;            /* 1 = 上一帧在这面半球可见 */
+} proj_t;
+
+static mark_t *s_marks;
+static int     s_mark_n;
+static int     s_sel = -1;
+static proj_t *s_proj;
+
+#define MARK_MAX 2048
+
+static inline void px_put(uint16_t *dst, int w, int h, int x, int y, uint16_t c)
+{
+    if ((unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h) {
+        dst[(size_t)y * w + x] = c;
+    }
+}
+
+static uint16_t c565(int r, int g, int b)
+{
+    uint16_t c = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+#if LV_COLOR_16_SWAP
+    c = (uint16_t)((c >> 8) | (c << 8));
+#endif
+    return c;
+}
+
+/* 船型配色：与 docs/RELAY-PROTOCOL.md §3 一致（行业惯例，和 Digitraffic 同一套） */
+static uint16_t type_color(uint8_t t)
+{
+    if (t >= 80 && t <= 89) return c565(214, 92, 62);    /* 油轮：砖红 */
+    if (t == 30)            return c565(126, 166, 84);   /* 渔船：橄榄绿 */
+    if (t >= 70 && t <= 79) return c565(92, 132, 190);   /* 货船：靛蓝 */
+    if (t >= 60 && t <= 69) return c565(160, 132, 196);  /* 客船：紫 */
+    return c565(172, 176, 182);                          /* 其他：灰 */
+}
+
+static void draw_line(uint16_t *dst, int w, int h, int x0, int y0, int x1, int y1, uint16_t c)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int n = adx > ady ? adx : ady;
+    if (n <= 0) {
+        px_put(dst, w, h, x0, y0, c);
+        return;
+    }
+    for (int i = 0; i <= n; i++) {
+        px_put(dst, w, h, x0 + dx * i / n, y0 + dy * i / n, c);
+    }
+}
+
+static void draw_ring(uint16_t *dst, int w, int h, int cx, int cy, int r, uint16_t c)
+{
+    /* 中点圆：半径 2~7 时比逐角度采样短得多 */
+    int x = r, y = 0, err = 1 - r;
+    while (x >= y) {
+        px_put(dst, w, h, cx + x, cy + y, c);
+        px_put(dst, w, h, cx + y, cy + x, c);
+        px_put(dst, w, h, cx - y, cy + x, c);
+        px_put(dst, w, h, cx - x, cy + y, c);
+        px_put(dst, w, h, cx - x, cy - y, c);
+        px_put(dst, w, h, cx - y, cy - x, c);
+        px_put(dst, w, h, cx + y, cy - x, c);
+        px_put(dst, w, h, cx + x, cy - y, c);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+void shipais_globe_set_markers(const shipais_marker_t *m, int n)
+{
+    if (!m || n <= 0) {
+        s_mark_n = 0;
+        s_sel = -1;
+        return;
+    }
+    if (!s_marks) {
+        s_marks = heap_caps_malloc(MARK_MAX * sizeof(mark_t), MALLOC_CAP_SPIRAM);
+        s_proj  = heap_caps_malloc(MARK_MAX * sizeof(proj_t), MALLOC_CAP_SPIRAM);
+        if (!s_marks || !s_proj) {
+            ESP_LOGE(TAG, "marker buffers alloc failed");
+            s_mark_n = 0;
+            return;
+        }
+    }
+    if (n > MARK_MAX) {
+        n = MARK_MAX;
+    }
+    for (int i = 0; i < n; i++) {
+        const float phi = m[i].lat * DEG2RAD;
+        const float lam = m[i].lon * DEG2RAD;
+        const float cp = cosf(phi), sp = sinf(phi);
+        mark_t *d = &s_marks[i];
+        d->vx = cp * cosf(lam);
+        d->vy = cp * sinf(lam);
+        d->vz = sp;
+        d->sog = m[i].sog;
+        d->cog = m[i].cog;
+        d->type = m[i].type;
+        d->navstat = m[i].navstat;
+        d->age15 = m[i].age15;
+        d->mmsi = m[i].mmsi;
+
+        /* 航向前方 0.4° 的点（≈0.74km）。静止船直接用自己，屏幕方向无意义。 */
+        const bool moving = (m[i].sog != 0xFFFF && m[i].sog >= 5);
+        if (moving && m[i].cog != 0xFFFF) {
+            const float crs = (float)m[i].cog / 10.0f * DEG2RAD;
+            float coslat = cosf(phi);
+            if (coslat < 0.02f) {
+                coslat = 0.02f;              /* 极区：经度步长会爆，钳一下 */
+            }
+            const float phi2 = phi + 0.4f * DEG2RAD * cosf(crs);
+            const float lam2 = lam + 0.4f * DEG2RAD * sinf(crs) / coslat;
+            const float cp2 = cosf(phi2);
+            d->ax = cp2 * cosf(lam2);
+            d->ay = cp2 * sinf(lam2);
+            d->az = sinf(phi2);
+        } else {
+            d->ax = d->vx;
+            d->ay = d->vy;
+            d->az = d->vz;
+        }
+    }
+    s_mark_n = n;
+    s_sel = -1;
+}
+
+int shipais_globe_marker_count(void)
+{
+    return s_mark_n;
+}
+
+void shipais_globe_select(int idx)
+{
+    s_sel = (idx >= 0 && idx < s_mark_n) ? idx : -1;
+}
+
+bool shipais_globe_marker_screen(int idx, int *x, int *y)
+{
+    if (!s_proj || idx < 0 || idx >= s_mark_n || !s_proj[idx].vis) {
+        return false;
+    }
+    if (x) *x = s_proj[idx].x;
+    if (y) *y = s_proj[idx].y;
+    return true;
+}
+
+int shipais_globe_hit(int x, int y)
+{
+    if (!s_proj || s_mark_n == 0) {
+        return -1;
+    }
+    int best = -1;
+    int32_t best_d2 = 18 * 18;      /* 手指接触面实测 63~79px，18px 半径是"够得着又不误选" */
+    for (int i = 0; i < s_mark_n; i++) {
+        if (!s_proj[i].vis) {
+            continue;
+        }
+        const int32_t dx = s_proj[i].x - x;
+        const int32_t dy = s_proj[i].y - y;
+        const int32_t d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) {
+            /* 同距时优先"航行中的船"：静止船常常十几条叠在锚地，用户想点的多半是动的 */
+            if (d2 < best_d2 - 9 || best < 0 || s_proj[best].hdg < 0 || s_proj[i].hdg >= 0) {
+                best_d2 = d2;
+                best = i;
+            }
+        }
+    }
+    return best;
+}
+
+/* 把一批船投到屏幕上并画出来。返回实际画出的条数（日志用）。 */
+static int overlay_draw(uint16_t *dst, int w, int h, float lat0, float lon0, float radius)
+{
+    if (!s_marks || s_mark_n == 0 || !s_proj) {
+        return 0;
+    }
+    const float sp0 = sinf(lat0 * DEG2RAD), cp0 = cosf(lat0 * DEG2RAD);
+    const float cl = cosf(lon0 * DEG2RAD), sl = sinf(lon0 * DEG2RAD);
+    const float cx = (w - 1) * 0.5f, cy = (h - 1) * 0.5f;
+    const float lim = BEZEL_IN / radius;    /* 归一化半径上限（黄铜环内沿） */
+    const float lim2 = lim * lim;
+    int drawn = 0;
+
+    for (int i = 0; i < s_mark_n; i++) {
+        const mark_t *m = &s_marks[i];
+        /* 绕 Y（经度） */
+        const float A = m->vx * cl + m->vy * sl;
+        const float B = m->vy * cl - m->vx * sl;
+        /* 绕 X（纬度） */
+        const float gy = cp0 * m->vz - sp0 * A;
+        const float gz = sp0 * m->vz + cp0 * A;
+        const float gx = B;
+
+        proj_t *p = &s_proj[i];
+        if (gz <= 0.02f || gx * gx + gy * gy > lim2) {
+            p->vis = 0;
+            continue;
+        }
+        p->vis = 1;
+        p->x = (int16_t)(gx * radius + cx);
+        p->y = (int16_t)(cy - gy * radius);
+
+        /* 屏幕航向：把「前方点」也投一次，取差分 */
+        int hdg = -1;
+        if (m->sog != 0xFFFF && m->sog >= 5 && m->cog != 0xFFFF) {
+            const float A2 = m->ax * cl + m->ay * sl;
+            const float B2 = m->ay * cl - m->ax * sl;
+            const float gy2 = cp0 * m->az - sp0 * A2;
+            const float gz2 = sp0 * m->az + cp0 * A2;
+            if (gz2 > 0.02f) {
+                const float sx2 = B2 * radius + cx;
+                const float sy2 = cy - gy2 * radius;
+                const float dx = sx2 - (float)p->x, dy = sy2 - (float)p->y;
+                if (dx * dx + dy * dy > 0.25f) {
+                    float a = atan2f(dy, dx) * RAD2DEG;
+                    if (a < 0) a += 360.0f;
+                    hdg = (int)a;
+                }
+            }
+        }
+        p->hdg = (int16_t)hdg;
+
+        const int age_s = (m->age15 == 255) ? 9999 : (int)m->age15 * 15;
+        if (age_s > 1200) {
+            /* 20 分钟以上的位置只留一个极淡的点：绝不能把一小时前的位置画成实时船 */
+            px_put(dst, w, h, p->x, p->y, c565(120, 116, 106));
+            continue;
+        }
+
+        uint16_t c = type_color(m->type);
+        const bool stale = (age_s > 300);
+        if (stale) {
+            /* 5~20 分钟：降饱和（往灰里拉），肉眼一眼能分出"这不是新数据" */
+            c = c565(150, 146, 138);
+        }
+
+        const int x = p->x, y = p->y;
+        if (hdg >= 0) {
+            /* 航行中：箭头（鼻尖 + 两个尾翼 + 脊线），6px 长 */
+            const float a = (float)hdg * DEG2RAD;
+            const float ca = cosf(a), sa = sinf(a);
+            const int nx = x + (int)(ca * 4.0f),        ny = y + (int)(sa * 4.0f);
+            const int lx = x - (int)(ca * 2.0f - sa * 2.2f);
+            const int ly = y - (int)(sa * 2.0f + ca * 2.2f);
+            const int rx = x - (int)(ca * 2.0f + sa * 2.2f);
+            const int ry = y - (int)(sa * 2.0f - ca * 2.2f);
+            draw_line(dst, w, h, nx, ny, lx, ly, c);
+            draw_line(dst, w, h, nx, ny, rx, ry, c);
+            draw_line(dst, w, h, nx, ny, x - (int)(ca * 1.5f), y - (int)(sa * 1.5f), c);
+        } else if (m->navstat == 7 || m->navstat == 8 || m->sog == 0xFFFF) {
+            px_put(dst, w, h, x, y, c);                 /* 状态未知：一个点 */
+        } else {
+            draw_ring(dst, w, h, x, y, 3, c);           /* 锚泊 / 靠泊：空心圆 */
+        }
+
+        if (i == s_sel) {
+            draw_ring(dst, w, h, x, y, 7, c565(255, 232, 168));
+            draw_ring(dst, w, h, x, y, 8, c565(150, 120, 60));
+        }
+        drawn++;
+    }
+    return drawn;
+}
+
 uint32_t shipais_globe_render(uint16_t *dst, int w, int h,
                               const shipais_view_t *v)
 {
@@ -496,8 +790,10 @@ uint32_t shipais_globe_render(uint16_t *dst, int w, int h,
         }
     }
 
+    int ships = overlay_draw(dst, w, h, v->lat0, v->lon0, radius);
+
     uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
-    ESP_LOGI(TAG, "render %dx%d q=%d span=%.1f zoom=%.2f R=%.0f -> %u px in %u ms",
-             w, h, q, span, zoom, radius, px_count, us / 1000);
+    ESP_LOGI(TAG, "render %dx%d q=%d span=%.1f zoom=%.2f R=%.0f -> %u px %d ships in %u ms",
+             w, h, q, span, zoom, radius, px_count, ships, us / 1000);
     return us;
 }

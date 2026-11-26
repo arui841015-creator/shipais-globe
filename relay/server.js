@@ -20,6 +20,7 @@
 "use strict";
 
 const http = require("node:http");
+const dgram = require("node:dgram");
 
 const voc = require("./voc");
 const { tilesFor, TILE_AREA_NM2 } = require("./tiles");
@@ -176,7 +177,7 @@ async function runSpots() {
 
 /* ------------------------------------------------------------------ 视野 */
 
-async function shipsFor(lat, lon, span, syncOverride, typeMatch) {
+async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
   const t0 = Date.now();
   const tiles = tilesFor(lat, lon, span, CFG.maxTiles);
   const totalNeeded = tiles.total || tiles.length;
@@ -228,6 +229,24 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch) {
     }
   }
 
+  /* 上限裁剪：屏幕只有 360px，2000 条以上纯属互相遮挡。
+   * 取舍按「瞭望优先级」而不是随机截断：油轮 > 货船 > 渔船 > 客船 > 其他，
+   * 同级里数据新的优先 —— 用户盯的是航道上的大船，不是锚地里的游艇。 */
+  let capped = false;
+  if (maxRows && rows.length > maxRows) {
+    const rank = (t) => {
+      if (t >= 80 && t <= 89) return 0;
+      if (t >= 70 && t <= 79) return 1;
+      if (t === 30) return 2;
+      if (t >= 60 && t <= 69) return 3;
+      return 4;
+    };
+    rows.sort((a, b) => rank(Number(a.type)) - rank(Number(b.type)) ||
+                         (a.age15 ?? 255) - (b.age15 ?? 255));
+    rows.length = maxRows;
+    capped = true;
+  }
+
   const { buf, count, maxAge } = codec.encode(rows, {
     lat,
     lon,
@@ -249,6 +268,7 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch) {
     truncated: !!tiles.truncated,
     stale,
     failed,
+    capped,
     ms: Date.now() - t0,
   };
 }
@@ -356,12 +376,17 @@ const server = http.createServer(async (req, res) => {
       if (!typeSpec && preset && preset in TYPE_PRESETS) typeSpec = TYPE_PRESETS[preset];
       const typeMatch = parseTypes(typeSpec);
 
-      const r = await shipsFor(lat, lon, span, sync, typeMatch);
+      const maxRows = u.searchParams.get("max")
+        ? parseNum(u.searchParams.get("max"), 16, 20000, 0)
+        : 0;
+
+      const r = await shipsFor(lat, lon, span, sync, typeMatch, maxRows);
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",
         "Content-Length": r.buf.length,
         "X-Ships": String(r.count),
         "X-Tiles": `${r.tilesReady}/${r.tilesTotal}`,
+        "X-Capped": r.capped ? "1" : "0",
         "X-Queued": String(r.queued),
         "X-Flags": `${r.truncated ? 1 : 0}${r.stale ? 1 : 0}${r.failed ? 1 : 0}`,
         "X-Gen-Ms": String(r.ms),
@@ -536,6 +561,31 @@ server.listen(CFG.port, CFG.host, async () => {
     console.log("  热点轮播: 关");
   }
   console.log("  端点: /health  /ships?lat&lon&span  /vessel?mmsi  /tiles?lat&lon&span");
+});
+
+/* ------------------------------------------------------------------ UDP 自动发现
+ *
+ * 设备不知道中继装在哪台机器上，也不该要求用户在屏上输入 IP。
+ * 开机 / 连上 WiFi 后设备向 255.255.255.255:8766（以及子网广播）发
+ * "SHIPAIS-DISCOVER 1"，这里回一行 "SHIPAIS-RELAY 1 <httpPort>"，
+ * 设备从**回包的源地址**得到 IP（不需要在报文里放 IP，NAT/多网卡也不会错）。
+ *
+ * 端口 8766 与 HTTP 的 8765 分开：HTTP 端口可能被占用或改过，发现端口固定。
+ */
+const DISCO_PORT = Number(process.env.RELAY_DISCO_PORT || 8766);
+const disco = dgram.createSocket({ type: "udp4", reuseAddr: true });
+disco.on("message", (msg, rinfo) => {
+  const text = msg.toString("utf8").trim();
+  if (!text.startsWith("SHIPAIS-DISCOVER")) return;
+  const reply = Buffer.from(`SHIPAIS-RELAY 1 ${CFG.port}\n`);
+  disco.send(reply, rinfo.port, rinfo.address, (err) => {
+    if (!err) console.log(`[disco] ${rinfo.address}:${rinfo.port} <- relay ${CFG.port}`);
+  });
+});
+disco.on("error", (e) => console.error("[disco]", e.message));
+disco.bind(DISCO_PORT, () => {
+  try { disco.setBroadcast(true); } catch {}
+  console.log(`  UDP 发现端口 ${DISCO_PORT}（设备广播 SHIPAIS-DISCOVER 即可拿到本机地址）`);
 });
 
 process.on("SIGINT", () => {

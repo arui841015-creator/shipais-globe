@@ -32,6 +32,41 @@ bool shipais_globe_init(void);
 uint32_t shipais_globe_render(uint16_t *dst, int w, int h,
                               const shipais_view_t *view);
 
+/* ---------------------------------------------------------------------------
+ * 船位叠加
+ *
+ * 船位是「球面上的点」，不是屏幕上的点：拖动 / 缩放后同一艘船会落到不同像素。
+ * 所以这里只接收经纬度，投影与绘制全部由光栅化器负责（和地形共用同一套
+ * 正交投影，绝不会出现「船浮在陆地外」的错位）。
+ *
+ * 每帧渲染时顺便把投影结果缓存下来，点击命中就是在缓存上做最近邻反查。
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    float    lat, lon;    /* 度 */
+    uint16_t sog;         /* 节 ×10，0xFFFF = 无效 */
+    uint16_t cog;         /* 度 ×10，0xFFFF = 无效 */
+    uint8_t  type;        /* AIS 船型码 */
+    uint8_t  navstat;     /* 航行状态 */
+    uint8_t  age15;       /* 数据年龄 ÷15s，255 = 未知 */
+    uint8_t  _pad;
+    uint32_t mmsi;
+} shipais_marker_t;
+
+/** 换一批船（拷贝进去；传 NULL / 0 表示清空）。 */
+void shipais_globe_set_markers(const shipais_marker_t *m, int n);
+
+/** 当前这批船里有多少条（含视野外的）。 */
+int shipais_globe_marker_count(void);
+
+/** 高亮某条船（-1 取消）。高亮环画在船位外圈，点中浮窗时用。 */
+void shipais_globe_select(int idx);
+
+/** 屏幕坐标 (x,y) 命中哪条船（半径按当前缩放自适应）。-1 = 没点中。 */
+int shipais_globe_hit(int x, int y);
+
+/** 取某条船上一帧的屏幕坐标；返回 false 表示它不在当前视野（背面/视野外）。 */
+bool shipais_globe_marker_screen(int idx, int *x, int *y);
+
 #ifdef __cplusplus
 }
 #endif

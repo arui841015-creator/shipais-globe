@@ -24,6 +24,15 @@ idf_component_register(
         # --- shipais 球面光栅化（纯计算，不碰 LVGL 对象） ---
         "apps/shipais_globe.c"
 
+        # --- 配网页（移植自 VibecodingPet 派工工程，界面复用平台 sdgoods_wifi.h） ---
+        "apps/ui_wifi_page.c"
+
+        # --- 设备端数据链路：中继发现 + /ships 二进制 + /vessel 档案 ---
+        "apps/shipais_net.c"
+
+        # --- 串口调试命令（覆盖平台弱符号，合成手势 / 串口配网） ---
+        "apps/shipais_dbg.c"
+
     INCLUDE_DIRS
         "apps"                  # 让 #include "ui_xxx.h" 直接可用
         "."                     # 让 #include "app_data_store.h" 直接可用
@@ -38,6 +47,8 @@ idf_component_register(
     REQUIRES
         sdgoods_board
         sdgoods_launcher
+        esp_http_client
+        json
         bt
         driver
         esp_event

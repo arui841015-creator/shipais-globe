@@ -25,3 +25,7 @@ void ui_shipais_start(void);
 
 /* 每帧推进（由 apps_registry.c 汇总后交给平台主循环；不在前台时立即返回） */
 void ui_shipais_poll(void);
+
+/* 调试入口（串口 'h'）：选中当前视野里第一艘可见船，弹出浮窗。
+ * 用途是无触摸操作时验证「命中 → 高亮 → 浮窗」这条链路。 */
+void ui_shipais_dbg_tap_first_ship(void);
