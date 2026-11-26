@@ -111,6 +111,37 @@ I (11043) sdgoods_wifi: sta associated, waiting for ip               ← 70ms �
 > ⚠️ 协议里的魔数是 u32 **小端**写出去的，实际字节是 `S I A S`；文档写作 "SAIS"。
 > 设备端两种拼法都认（`shipais_net.c`），避免以后中继改字节序时静默不认。
 
+### 3.1 数据源不可用：离线快照回放
+
+船视宝（VOC）的 ftprint 鉴权端点是**单点依赖**：
+
+```
+POST https://svc.data.myvessel.cn/mda/oauth/tk/ftprint?printId=<64位>
+```
+
+2026-11-26 实测该路径被其 WAF 直接拦掉（`Server: Tengine`，
+`405 访问请求已被安全策略阻断`）——**带不带 printId、POST 还是 GET、带不带浏览器 UA/Referer
+都是 405**。同一时刻 `/sdc/v1/mkt/ais/region` 无 token 返回的是正常的 `401 请求未授权`，
+站点根 200，说明不是 IP/账号被封，而是该鉴权路径的规则变了。token 一旦过期，
+中继就再也换不到新 token，整条链路归零。
+
+中继为此提供了离线回放，**协议完全一致，设备端无需任何改动**（只是置 stale 位）：
+
+```bash
+node relay/server.js --offline            # 强制走本地快照
+RELAY_AUTO_OFFLINE=1 node relay/server.js # VOC 连续失败 12 次后自动接管
+RELAY_SNAPSHOT=/path/to/ships.json        # 指定快照文件（默认 docs/preview/ships_global.json）
+```
+
+- 快照来源：`docs/preview/ships_global.json`（25 661 艘，含 mmsi/经纬度/航速航向/类型）。
+- 裁剪：按球冠半径 `span/2 + 1°` 过滤，再按「油轮 > 货船 > 渔船 > 客船 > 其他」截到 `max`。
+- 时间戳：回放时把 `postime` 打成「2 分钟前」，否则 `age=255` 会让设备把所有船画成灰点。
+- **必须诚实标注**：快照包里 flags.bit1 恒置位，设备端状态栏显示 `1540 SHIPS SNAP`。
+
+配套还修了一个真实缺陷：`fetchTile` 失败时原来会
+`cache.set(key, {rows: [], ok: false})`，**一次网络抖动就把整片海域抹空**。现在失败只记录
+`failAt`，保留上一次成功的 `rows` —— 中继短暂抖动不该让屏幕上 2000 艘船瞬间全没。
+
 ## 4. 船位叠加：投影在光栅化器里做
 
 `main/apps/shipais_globe.c` 的 `overlay_draw()`：
@@ -166,7 +197,7 @@ I (11043) sdgoods_wifi: sta associated, waiting for ip               ← 70ms �
 | `d` | 合成拖动 60 px（转球） |
 | `t` | 点屏幕中心（船群中心，通常弹浮窗） |
 | `y` | 点左下角空白海面（验「点空白 → 切档」） |
-| `h` | 选中当前视野第一艘可见船（弹浮窗） |
+| `h` | 选中当前视野第一艘可见船（弹浮窗）。**标记为空时每 400ms 重试，最多 16s** —— 冷启动到首包上屏要 10~14s，固定延迟必撞空窗 |
 | `P` | 模拟电源键短按（生产路径，投递到 LVGL 线程执行） |
 | `W` + `HEX("<ssid>\t<pass>")` + `#` | 串口配网（免触摸） |
 

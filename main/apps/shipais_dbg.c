@@ -26,12 +26,14 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "sdgoods_board.h"
 #include "sdgoods_input.h"   /* sdgoods_power_key_short_action：调试键 'P' 走真实短按路径 */
 #include "sdgoods_lvgl.h"    /* sdgoods_lvgl_post：把动作投回 LVGL 线程执行 */
+#include "shipais_globe.h"
 #include "shipais_net.h"
 #include "ui_shipais.h"
 #include "ui_wifi_page.h"
@@ -117,6 +119,34 @@ static void power_short_async(void *p)
     sdgoods_power_key_short_action();
 }
 
+/* 'h' 的延迟执行链：esp_timer 回调跑在定时器任务里，不能直接碰 LVGL，
+ * 再投一次到 LVGL 线程 —— 与真实点击同线程，命中判定才有意义。
+ *
+ * 为什么是「重试」而不是固定延迟：真机冷启动到首包上屏要 10~14s（自连 + DHCP +
+ * 拉数 + 球面重绘），命令到达时刻又随脚本打开串口的时机漂移，固定 1.2s/4s 实测
+ * 都撞在「标记表还空着」的窗口里（日志只有 q=3 重绘、没有 select）。改成
+ * 「标记为空就每 300ms 再来一次，最多 20 次」，只要有船就一定点得到。 */
+static esp_timer_handle_t s_tap_timer;
+static int s_tap_tries;
+
+static void tap_ship_async(void *p)
+{
+    (void)p;
+    if (shipais_globe_marker_count() == 0 && s_tap_tries-- > 0) {
+        esp_timer_start_once(s_tap_timer, 400 * 1000);
+        return;
+    }
+    ui_shipais_dbg_tap_first_ship();
+}
+
+static void tap_ship_timer_cb(void *p)
+{
+    (void)p;
+    if (!sdgoods_lvgl_post(tap_ship_async, NULL)) {
+        ESP_LOGW(TAG, "'h': lvgl post failed");
+    }
+}
+
 void sdgoods_console_ext_cmd(char c)
 {
     /* ---- 串口配网收负载：'#'（或万一被转发的 CR/LF）结束 ---- */
@@ -181,7 +211,15 @@ void sdgoods_console_ext_cmd(char c)
         break;
 
     case 'h':   /* 点第一艘船：验证最近邻命中 + 浮窗 */
-        ui_shipais_dbg_tap_first_ship();
+        if (!s_tap_timer) {
+            const esp_timer_create_args_t a = { .callback = tap_ship_timer_cb,
+                                                .name = "tap-ship" };
+            esp_timer_create(&a, &s_tap_timer);
+        }
+        esp_timer_stop(s_tap_timer);
+        s_tap_tries = 40;   /* 40 × 400ms ≈ 16s，覆盖冷启动到首包的全部抖动 */
+        esp_timer_start_once(s_tap_timer, 400 * 1000);
+        ESP_LOGI(TAG, "'h': tap first ship once markers appear (<=16s)");
         break;
 
     /* ---- 平台调试键：本文件覆盖了弱符号表，平台的 'P'/'p'/'R' 等会一并消失，

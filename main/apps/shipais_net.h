@@ -53,6 +53,11 @@ const shipais_ship_t *shipais_net_ships(int *n);
 int shipais_net_coverage(void);
 
 bool shipais_net_online(void);
+
+/* 当前这包数据是否来自中继的离线快照（协议 flags bit1）。
+ * VOC 鉴权不可用时中继会回放本地 JSON，界面据此标注 SNAP，别当成实时。 */
+bool shipais_net_snapshot(void);
+
 const char *shipais_net_host(void);
 
 /* 请求某条船的档案（异步）；用 shipais_net_vessel() 轮询结果。 */

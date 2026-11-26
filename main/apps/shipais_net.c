@@ -61,6 +61,7 @@ static volatile const shipais_ship_t *s_pub;
 static volatile int s_pub_n;
 static volatile int s_coverage;          /* 0..100 */
 static volatile bool s_online;
+static volatile bool s_snapshot;         /* 本包来自离线快照（协议 flags bit1） */
 
 /* ---- 后台任务状态 ---- */
 static char     s_host[32];
@@ -282,6 +283,9 @@ static int fetch_ships(float lat, float lon, float span)
                 d->age15 = r[19];
             }
             s_buf_idx ^= 1;
+            /* flags: bit0 截断 / bit1 含过期瓦片（离线快照恒置位）/ bit2 部分瓦片失败。
+             * 只关心 bit1：状态栏据此显示 SNAP，避免把历史快照当成实时数据。 */
+            s_snapshot = (p[5] & 0x02) != 0;
             publish(dst, count, cov);
             n_ships = count;
             /* 瓦片没填满 → 下一轮 2.5s 后就补；填满了 → 回到 60s 保温 */
@@ -496,6 +500,11 @@ int shipais_net_coverage(void)
 bool shipais_net_online(void)
 {
     return s_online;
+}
+
+bool shipais_net_snapshot(void)
+{
+    return s_snapshot;
 }
 
 const char *shipais_net_host(void)

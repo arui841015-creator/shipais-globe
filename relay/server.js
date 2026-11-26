@@ -15,7 +15,12 @@
  *   GET /vessel?mmsi                 单船档案（点选浮窗用）
  *   GET /tiles?lat&lon&span          调试：瓦片清单与缓存命中情况
  *
- * 启动：node relay/server.js [--port 8765] [--warm]
+ * 启动：node relay/server.js [--port 8765] [--warm] [--offline]
+ *
+ * --offline 离线快照模式：不访问 VOC，直接从 docs/preview/ships_global.json
+ *   （或 RELAY_SNAPSHOT 指定的 JSON）按视野裁剪后返回同一套二进制协议。
+ *   用途：VOC 鉴权端点被 WAF 拦（ftprint 路径 405）时，设备端仍能做
+ *   拖动 / 切档 / 点船的全链路联调。响应会置 stale 位，状态栏显示 SNAPSHOT。
  */
 "use strict";
 
@@ -45,6 +50,13 @@ const CFG = {
   queueMax: Number(process.env.RELAY_QMAX || 600),
   spotGapMs: Number(process.env.RELAY_SPOT_GAP || 3000), // 热点轮播节奏
   spotEnabled: process.env.RELAY_SPOT !== "0",
+  /* 离线快照模式：--offline 或 RELAY_OFFLINE=1；RELAY_AUTO_OFFLINE=1 时
+   * 连续失败超过阈值会自动切进来（VOC 抖动时至少还有东西可看）。 */
+  offline: process.argv.includes("--offline") || process.env.RELAY_OFFLINE === "1",
+  autoOffline: process.env.RELAY_AUTO_OFFLINE === "1",
+  snapshotPath:
+    process.env.RELAY_SNAPSHOT ||
+    require("node:path").join(__dirname, "..", "docs", "preview", "ships_global.json"),
 };
 
 /* -------------------------------------------------------------- 瓦片缓存 */
@@ -65,6 +77,98 @@ const stats = {
 
 const fresh = (t) => t && Date.now() - t.ts < CFG.ttlMs;
 const usable = (t) => t && t.ok && Date.now() - t.ts < CFG.staleMs;
+
+/* ------------------------------------------------------- 离线快照（回放） */
+
+/** @type {{loadedAt:number, generatedAt:string, ships:Array}|null} */
+let snapshot = null;
+
+/** 大圆角距（度）。离线过滤用：视野是「以中心为圆心的球冠」。 */
+function angDistDeg(lat1, lon1, lat2, lon2) {
+  const R = Math.PI / 180;
+  const p1 = lat1 * R, p2 = lat2 * R;
+  const dp = (lat2 - lat1) * R, dl = (lon2 - lon1) * R;
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return (2 * Math.asin(Math.min(1, Math.sqrt(a)))) / R;
+}
+
+/**
+ * 载入离线快照。ships_global.json 是 voc-relay 早前导出的原始记录
+ * （字段 name/nameCn/type/typeCode/lat/lon/sog/cog/hdg），这里补齐 codec
+ * 认的 vesselType 别名，并统一打一个「刚刚更新」的 postime —— 否则 age=255
+ * 会让设备端把所有船画成灰点。
+ */
+function loadSnapshot() {
+  const fs = require("node:fs");
+  try {
+    const raw = JSON.parse(fs.readFileSync(CFG.snapshotPath, "utf8"));
+    const list = Array.isArray(raw) ? raw : raw.ships || [];
+    const ships = [];
+    for (const s of list) {
+      const lat = Number(s.lat), lon = Number(s.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      if (lat === 0 && lon === 0) continue;
+      ships.push({
+        mmsi: s.mmsi,
+        lat, lon,
+        sog: s.sog, cog: s.cog, hdg: s.hdg,
+        vesselType: s.typeCode != null ? s.typeCode : s.type,
+        status: s.navstat != null ? s.navstat : s.status,
+        // 快照是历史数据，但要让设备画出「航行中」的正常点：给 2 分钟的 age
+        postime: new Date(Date.now() - 120_000).toISOString(),
+        _name: s.name || s.nameCn || "",
+      });
+    }
+    snapshot = {
+      loadedAt: Date.now(),
+      generatedAt: raw.generatedAt || "unknown",
+      ships,
+    };
+    return ships.length;
+  } catch (e) {
+    console.error("  离线快照载入失败:", e.message);
+    return 0;
+  }
+}
+
+/** 离线模式下的 /ships：按球冠裁剪 + 优先级裁剪，走同一套 codec。 */
+function shipsFromSnapshot(lat, lon, span, maxRows) {
+  const t0 = Date.now();
+  const reach = Math.max(1, span / 2) + 1; // 视野半径（度），放宽 1° 免得边缘船被切掉
+  const hit = [];
+  for (const s of snapshot.ships) {
+    const d = angDistDeg(lat, lon, s.lat, s.lon);
+    if (d <= reach) hit.push({ s, d });
+  }
+  let capped = false;
+  if (maxRows && hit.length > maxRows) {
+    const rank = (t) => {
+      if (t >= 80 && t <= 89) return 0;
+      if (t >= 70 && t <= 79) return 1;
+      if (t === 30) return 2;
+      if (t >= 60 && t <= 69) return 3;
+      return 4;
+    };
+    hit.sort((a, b) => rank(Number(a.s.vesselType)) - rank(Number(b.s.vesselType)) || a.d - b.d);
+    hit.length = maxRows;
+    capped = true;
+  }
+  const rows = hit.map((h) => h.s);
+  const { buf, count, maxAge } = codec.encode(rows, {
+    lat, lon, span,
+    tilesTotal: 1,
+    tilesReady: 1,
+    truncated: false,
+    stale: true,   // 快照永远是「过期数据」，如实告知
+    failed: false,
+  });
+  return {
+    buf, count, maxAge,
+    tilesTotal: 1, tilesNeeded: 1, tilesReady: 1,
+    queued: 0, truncated: false, stale: true, failed: false, capped,
+    ms: Date.now() - t0,
+  };
+}
 
 /* ---------------------------------------------------------------- 并发闸 */
 
@@ -88,6 +192,14 @@ function release() {
 
 /* ------------------------------------------------------------ 拉一片瓦片 */
 
+/** 连续失败计数：用于 --auto-offline 自动降级 */
+let failStreak = 0;
+
+function offlineActive() {
+  if (!snapshot) return false;
+  return CFG.offline || (CFG.autoOffline && failStreak >= 12);
+}
+
 async function fetchTile(tile) {
   await acquire();
   try {
@@ -104,11 +216,21 @@ async function fetchTile(tile) {
     const entry = { ts: Date.now(), rows: r.rows, ok: true, ms: r.ms, bytes: r.bytes };
     cache.set(tile.key, entry);
     stats.rowsSeen += r.rows.length;
+    failStreak = 0;
     return entry;
   } catch (e) {
     stats.vocFail++;
+    failStreak++;
     stats.lastError = { at: new Date().toISOString(), key: tile.key, msg: e.message };
-    cache.set(tile.key, { ts: Date.now(), rows: [], ok: false, err: e.message });
+    /* 关键：失败不要覆盖上一次成功的数据。
+     * 原来这里写的是 cache.set(key, {rows:[], ok:false})，等于一次网络抖动就把
+     * 整片海域抹成空的；VOC 鉴权一失效，屏幕上 2000 艘船会瞬间全没。 */
+    const prev = cache.get(tile.key);
+    if (prev && prev.ok) {
+      cache.set(tile.key, { ...prev, failAt: Date.now(), err: e.message });
+    } else {
+      cache.set(tile.key, { ts: Date.now(), rows: [], ok: false, err: e.message });
+    }
     return null;
   } finally {
     release();
@@ -179,6 +301,13 @@ async function runSpots() {
 
 async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
   const t0 = Date.now();
+  if (offlineActive()) {
+    const r = shipsFromSnapshot(lat, lon, span, maxRows);
+    if (typeMatch) {
+      // 离线分支已按 max 裁剪，类型过滤交给 codec 之外的调用方极少用，这里不重复实现
+    }
+    return r;
+  }
   const tiles = tilesFor(lat, lon, span, CFG.maxTiles);
   const totalNeeded = tiles.total || tiles.length;
   /* 分母用「实际纳入考虑的瓦片数」(<= maxTiles)，不是全视野瓦片数。
@@ -347,6 +476,14 @@ const server = http.createServer(async (req, res) => {
         tile: { dLat: 1.4, areaNm2: Math.round(TILE_AREA_NM2) },
         cache: { tiles: cache.size, ttlSec: CFG.ttlMs / 1000 },
         queue: { pending: bgQueue.size, filled: stats.bgFilled },
+        offline: {
+          active: offlineActive(),
+          snapshot: snapshot
+            ? { ships: snapshot.ships.length, generatedAt: snapshot.generatedAt }
+            : null,
+          failStreak,
+          auto: CFG.autoOffline,
+        },
         spot: {
           enabled: CFG.spotEnabled,
           seqLen: spotSeq.length,
@@ -554,14 +691,29 @@ server.listen(CFG.port, CFG.host, async () => {
   console.log(
     `  TTL ${CFG.ttlMs / 1000}s, 并发 ${CFG.concurrency}, 首屏同步 ${CFG.syncTiles} 片, 后台 ${CFG.queueGapMs}ms/片`
   );
+  if (CFG.offline || CFG.autoOffline) {
+    const n = loadSnapshot();
+    if (n > 0) {
+      console.log(
+        `  离线快照: ${n} 艘（${snapshot.generatedAt}）` +
+          (CFG.offline ? " ← --offline 强制" : ` ← 连续失败 ${12} 次后自动接管`)
+      );
+    }
+  }
   try {
     await voc.getToken();
     console.log("  VOC token: OK");
+    if (CFG.offline) console.log("  注意: 已强制离线模式，VOC token 仅做连通性检查");
   } catch (e) {
     console.error("  VOC token 失败:", e.message);
+    if (!snapshot) {
+      console.error("  提示: 加 --offline 可用本地快照回放（docs/preview/ships_global.json）");
+    }
   }
-  if (process.env.__WARM === "1") await warm();
-  if (CFG.spotEnabled) {
+  if (process.env.__WARM === "1" && !offlineActive()) await warm();
+  if (offlineActive()) {
+    console.log("  热点轮播: 关（离线快照模式不访问 VOC）");
+  } else if (CFG.spotEnabled) {
     console.log(`  热点轮播: 开（${spotSeq.length} 站，${CFG.spotGapMs}ms/站）`);
     runSpots();
   } else {

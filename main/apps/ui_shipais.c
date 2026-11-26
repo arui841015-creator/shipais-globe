@@ -121,10 +121,13 @@ static void render_status(void)
             /* 到了标记上限就加个 "+"：2048 是「装不下了」而不是「正好 2048 艘」，
              * 不加这个符号会让人以为船数就这么多（密集航道实测能干到 5000+）。 */
             const char *plus = (n >= SHIPAIS_NET_MAX_SHIPS) ? "+" : "";
+            /* 离线快照：中继在读本地 JSON 回放（VOC 不可用时）。必须显式标注，
+             * 否则「1540 SHIPS」会让人以为是此刻的实时船位。 */
+            const char *snap = shipais_net_snapshot() ? " SNAP" : "";
             if (cov < 90) {
-                snprintf(buf, sizeof(buf), "%d%s SHIPS %d%%", n, plus, cov);
+                snprintf(buf, sizeof(buf), "%d%s SHIPS %d%%%s", n, plus, cov, snap);
             } else {
-                snprintf(buf, sizeof(buf), "%d%s SHIPS", n, plus);
+                snprintf(buf, sizeof(buf), "%d%s SHIPS%s", n, plus, snap);
             }
         } else {
             snprintf(buf, sizeof(buf), "NO RELAY");
