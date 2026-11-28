@@ -20,12 +20,15 @@
  *   s_status  底部状态胶囊（纯 ASCII，避免中文字库缺字）
  *
  * 交互（当前阶段）：
- *   单指拖动 → 转动地球（拖动中 2x2 降级，松手补一帧全分辨率）
- *   轻点      → 在「50° 默认档 / 180° 全球档」之间切换
+ *   单指拖动  → 转动地球（拖动中 3x3 降级，松手补一帧全分辨率）
+ *   轻点      → 点中船弹浮窗；点空白无动作（避免与双击冲突）
+ *   双击      → 放大一级（共 4 级，50° → 28° → 16° → 9°）
+ *   三击      → 缩小一级（最低回到 180° 全球总览）
  *   顶部下滑  → 平台自带控制中心（设置 / 音量 / 亮度 / 关机）
  *
- * 注意：绘制在 LVGL 线程里同步跑（单帧约几十 ms），拖动时用 2x2 块把
- * 单帧压到 1/4 像素量，保证跟手；松手后再补一帧全分辨率。
+ * 注意：绘制在 LVGL 线程里同步跑（单帧约几十 ms），拖动时用 3x3 块把
+ * 单帧压到 1/9 像素量，保证跟手；松手后再补一帧全分辨率。
+ * 点按统一走「攒计数 + 300ms 定时分发」，理由见 tap_flush_async 上方注释。
  */
 
 #include "ui_shipais.h"
@@ -43,6 +46,7 @@
 #include "shipais_globe.h"
 #include "shipais_net.h"
 #include "sdgoods_tap.h"      /* sdgoods_tap_bind：点按位移守卫（拖动转球时不会误触发） */
+#include "sdgoods_lvgl.h"     /* sdgoods_lvgl_post：定时器任务里碰 LVGL 必须投回主线程 */
 #include "ui_wifi_page.h"     /* 配网页（移植自 VibecodingPet 派生工程） */
 
 LV_FONT_DECLARE(si_yuan_black_icon_16);
@@ -53,10 +57,16 @@ static const char *TAG = "shipais";
 #define SCR_W 360
 #define SCR_H 360
 
-/* 视角档位：屏幕可见跨度（度）。L3/L4 需要矢量海岸线才能保持清晰，
- * 当前只用全球档与默认档两档（掩膜 0.176°/px 在这两档都够用）。 */
-static const float SPAN_LEVELS[] = {50.0f, 180.0f};
+/* 视野档位：**0 = 全球总览，1..4 = 四级放大**（需求：双击逐级放大、三击逐级缩小）。
+ *
+ * 为什么最深只到 9°：陆地铁来自 geo_mask.bin（2048x1024，0.176°/px），
+ * 9° 跨度时一个掩膜像素要摊到屏幕上 6~7 个像素，再深就只剩一团模糊的色块。
+ * 想再往深走，得换成矢量海岸线（main/assets/coast.bin 已经备好，但渲染器还没接）。
+ *
+ * 初始档 1（50°）沿用需求指定的霍尔木兹海峡画面。 */
+static const float SPAN_LEVELS[] = { 180.0f, 50.0f, 28.0f, 16.0f, 9.0f };
 #define SPAN_N (int)(sizeof(SPAN_LEVELS) / sizeof(SPAN_LEVELS[0]))
+#define SPAN_DEFAULT_LEVEL 1
 
 static lv_obj_t *s_scr;
 static lv_obj_t *s_canvas;
@@ -81,10 +91,10 @@ static uint16_t *s_fb;             /* 360*360 RGB565，PSRAM */
 static shipais_view_t s_view = {
     .lat0 = 26.6f,                 /* 霍尔木兹海峡（需求指定的初始画面） */
     .lon0 = 56.5f,
-    .span = 50.0f,                 /* 默认开机档：50° 跨度 */
+    .span = 50.0f,                 /* 默认开机档：50° 跨度 = 档位 1 */
     .quality = 1,
 };
-static int s_level;
+static int s_level = SPAN_DEFAULT_LEVEL;
 
 static int  s_drag_dist;           /* 本次按下累计位移，用于区分「拖动」与「轻点」 */
 static bool s_touching;
@@ -378,6 +388,130 @@ void ui_shipais_dbg_tap_first_ship(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * 缩放档位
+ *   双击 → 放大一级（4 级封顶）；三击 → 缩小一级（最低回全球总览）。
+ *   缩放会改变相机与球面半径，必须立刻重绘 + 按新跨度重新取数，
+ *   否则屏幕上留着的是旧跨度的船（位置全对，密度不对）。
+ * ------------------------------------------------------------------------- */
+static void apply_zoom(int dir)
+{
+    int nl = s_level + dir;
+    if (nl < 0) nl = 0;
+    if (nl > SPAN_N - 1) nl = SPAN_N - 1;
+    if (nl == s_level) {
+        ESP_LOGI(TAG, "zoom %+d: already at level %d", dir, s_level);
+        return;
+    }
+    s_level = nl;
+    s_view.span = SPAN_LEVELS[s_level];
+    ESP_LOGI(TAG, "zoom %+d -> level %d span %.1f", dir, s_level, (double)s_view.span);
+    render_frame(1);
+    render_status();
+    shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
+}
+
+int ui_shipais_zoom_level(void)
+{
+    return s_level;
+}
+
+void ui_shipais_zoom_to(int level)
+{
+    if (level < 0) level = 0;
+    if (level > SPAN_N - 1) level = SPAN_N - 1;
+    if (level == s_level) {
+        render_frame(1);
+        render_status();
+        return;
+    }
+    s_level = level;
+    s_view.span = SPAN_LEVELS[s_level];
+    ESP_LOGI(TAG, "zoom to level %d span %.1f", s_level, (double)s_view.span);
+    render_frame(1);
+    render_status();
+    shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
+}
+
+/* ---------------------------------------------------------------------------
+ * 点按计数（单点 / 双击 / 三击）
+ *
+ * 为什么不在 RELEASED 里直接判动作：LVGL 8 不开 double-click 定时器，
+ * 想区分「一次点按」和「双击的第一下」只能自己攒。做法是每次点按把计数 +1、
+ * 重置一个 300ms 的定时器；定时器到点（说明用户不再点了）才真正分发：
+ *     1 次 → 点船弹浮窗（有浮窗则先关）
+ *     2 次 → 放大一级
+ *     3 次 → 缩小一级（连续三击可逐级缩回）
+ * 代价是点船多了 300ms 延迟 —— 换来的是「双击放大」不会误选一条船。
+ *
+ * ⚠️ 定时器回调跑在 esp_timer 任务里，碰 LVGL 必须投回 LVGL 线程
+ *    （sdgoods_lvgl_post），否则 lv_obj_del / lv_canvas 刷新会与主循环并发。
+ * ------------------------------------------------------------------------- */
+#define TAP_WINDOW_US (300 * 1000)
+
+static esp_timer_handle_t s_tap_timer;
+static int s_tap_n;
+static int s_tap_x, s_tap_y;
+
+static void tap_flush_async(void *p)
+{
+    (void)p;
+    const int n = s_tap_n;
+    const int tx = s_tap_x, ty = s_tap_y;
+    s_tap_n = 0;
+    if (n <= 0) {
+        return;
+    }
+    if (n >= 3) {
+        if (s_pop) {
+            on_popup_tap(NULL);
+        }
+        apply_zoom(-1);
+        return;
+    }
+    if (n == 2) {
+        if (s_pop) {
+            on_popup_tap(NULL);
+        }
+        apply_zoom(+1);
+        return;
+    }
+    /* n == 1：普通点按 */
+    if (s_pop) {
+        on_popup_tap(NULL);            /* 浮窗开着：点哪都算关 */
+        return;
+    }
+    const int hit = shipais_globe_hit(tx, ty);
+    if (hit >= 0) {
+        popup_show(hit);
+    }
+}
+
+static void tap_flush_cb(void *p)
+{
+    (void)p;
+    if (!sdgoods_lvgl_post(tap_flush_async, NULL)) {
+        ESP_LOGW(TAG, "tap flush: lvgl post failed");
+    }
+}
+
+static void queue_tap(int x, int y)
+{
+    s_tap_n++;
+    s_tap_x = x;
+    s_tap_y = y;
+    if (!s_tap_timer) {
+        const esp_timer_create_args_t a = { .callback = tap_flush_cb,
+                                            .name = "globe-tap" };
+        if (esp_timer_create(&a, &s_tap_timer) != ESP_OK) {
+            s_tap_n = 0;
+            return;
+        }
+    }
+    esp_timer_stop(s_tap_timer);
+    esp_timer_start_once(s_tap_timer, TAP_WINDOW_US);
+}
+
+/* ---------------------------------------------------------------------------
  * 手势
  * ------------------------------------------------------------------------- */
 /* 点底部胶囊 → 配网页。配网页自己建屏幕、自己绑滑动返回，关页时回调
@@ -408,6 +542,9 @@ static void on_globe_event(lv_event_t *e)
             return;
         }
         lv_indev_get_vect(indev, &v);
+        if (v.x == 0 && v.y == 0) {
+            return;      /* 手指按着没动：别把画面降级成 1/9 分辨率（白烧 60ms/帧） */
+        }
         /* 1 像素 ≈ 球面 span/350 度：拖动时"抓住球面"的手感 */
         float deg = s_view.span / 350.0f;
         s_view.lon0 -= (float)v.x * deg;
@@ -431,24 +568,17 @@ static void on_globe_event(lv_event_t *e)
             if (indev) {
                 lv_indev_get_point(indev, &pt);
             }
-            if (s_pop) {
-                popup_close();                 /* 浮窗开着：先关它（点哪都算关） */
-                s_sel = -1;
-                shipais_globe_select(-1);
-            } else {
-                const int hit = shipais_globe_hit(pt.x, pt.y);
-                if (hit >= 0) {
-                    popup_show(hit);           /* 点中船：浮窗 */
-                } else {
-                    s_level = (s_level + 1) % SPAN_N;   /* 点空白：切档 */
-                    s_view.span = SPAN_LEVELS[s_level];
-                    ESP_LOGI(TAG, "zoom -> span %.0f", s_view.span);
-                    shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
-                }
-            }
-            render_status();
+            /* 只攒计数，动作交给 tap_flush_async（单点 / 双击 / 三击见上面的说明）。
+             *
+             * ⚠️ 这里**绝不能**再补一帧全分辨率：整帧渲染实测 285~300 ms，
+             * 而「双击的第二下」通常在 150~250 ms 后就按下 —— 一次同步重绘会把
+             * 第二、三击整段吞掉，表现出来就是「双击偶尔不放大、三击反而放大」。
+             * 点按没有拖动，画面本来就还是全分辨率的（只有 PRESSING 里位移过才降级），
+             * 所以这里不重绘是安全的。 */
+            queue_tap(pt.x, pt.y);
+            return;
         }
-        render_frame(1);           /* 松手补一帧全分辨率 */
+        render_frame(1);           /* 拖动结束：补一帧全分辨率 */
         /* 拖动/缩放后重新取数（任务侧还会再按 800ms 去抖一次） */
         shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
         return;

@@ -12,7 +12,9 @@
  *   i  打印网络与数据链路状态
  *   d  在地球上横向拖动 60px（转球；等价于手指拖动）
  *   t  在屏幕中心点一下（命中船则弹浮窗；这里是船群中心，通常会弹卡片）
- *   y  在左下角空白海面点一下（验证「点空白 → 50°/180° 切档」）
+ *   y  在左下角空白海面点一下（单点不切档了，应无动作）
+ *   z  连点两次（双击）→ 放大一级
+ *   Z  连点三次（三击）→ 缩小一级
  *   h  点当前第一艘船（验证命中与浮窗）
  *   W  进入串口配网：随后发送十六进制负载，'#' 结束（见下方 prov_finish 注释）
  *   P  模拟电源键短按（走生产路径），用来验「配网页 → 地球仪」的一级返回
@@ -46,7 +48,8 @@ static const char *TAG = "shipais-dbg";
  * "serial rx 'w'" 就没下文了）。ui_shipais_start() 调一次本函数即可钉住它。 */
 void shipais_dbg_init(void)
 {
-    ESP_LOGI(TAG, "console commands: w/b/i/d/t/y/h/P; W + hex(ssid TAB pass) + '#' to provision");
+    ESP_LOGI(TAG, "console commands: w/b/i/d/t/y/z/Z/h/P/1-5(zoom level); "
+                  "W + hex(ssid TAB pass) + '#' to provision");
 }
 
 /* ---------------------------------------------------------------------------
@@ -147,6 +150,66 @@ static void tap_ship_timer_cb(void *p)
     }
 }
 
+/* '1'..'5'：直接跳到某一缩放档（0..4）。
+ * 截屏脚本每次都要重开串口 → 复位 → 档位回到默认，"双击三次再截屏"没法做，
+ * 所以给一个确定性入口。 */
+static void zoom_to_async(void *p)
+{
+    ui_shipais_zoom_to((int)(intptr_t)p);
+}
+
+static void zoom_to(int level)
+{
+    if (!sdgoods_lvgl_post(zoom_to_async, (void *)(intptr_t)level)) {
+        ESP_LOGW(TAG, "zoom_to %d: lvgl post failed", level);
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * 连击（'z' 双击 / 'Z' 三击）
+ *
+ * 为什么不能连着调两次 sdgoods_tap_synth：它是「替换 indev 的 read_cb，按帧
+ * 产生按下/松开」的状态机，第二次调用会在**第一段序列还没松开**时就重置帧计数
+ * —— 对 LVGL 来说手指一直按着，根本不会产生第二次点按。必须等第一段跑完
+ * （2 帧 ≈ 90ms）再起下一次，所以这里用 esp_timer 串起来，间隔 180ms：
+ * 「上一次松开」到「下一次按下」留 90ms 空隙，既在 260ms 点按窗口内，
+ * 又足够让 LVGL 完整走完 PRESSED → RELEASED。
+ * ------------------------------------------------------------------------- */
+static esp_timer_handle_t s_mt_timer;
+static int s_mt_left;
+static int s_mt_x, s_mt_y;
+
+static void multi_tap_cb(void *p)
+{
+    (void)p;
+    if (s_mt_left <= 0) {
+        return;
+    }
+    s_mt_left--;
+    sdgoods_tap_synth(s_mt_x, s_mt_y, 0, 0, 2);
+    if (s_mt_left > 0) {
+        esp_timer_start_once(s_mt_timer, 180 * 1000);
+    }
+}
+
+static void multi_tap_start(int x, int y, int n)
+{
+    if (!s_mt_timer) {
+        const esp_timer_create_args_t a = { .callback = multi_tap_cb, .name = "mt-tap" };
+        if (esp_timer_create(&a, &s_mt_timer) != ESP_OK) {
+            ESP_LOGW(TAG, "multi-tap timer create failed");
+            return;
+        }
+    }
+    s_mt_x = x;
+    s_mt_y = y;
+    s_mt_left = n;
+    esp_timer_stop(s_mt_timer);
+    esp_timer_start_once(s_mt_timer, 50 * 1000);
+    ESP_LOGI(TAG, "%d consecutive taps at (%d,%d) -> expect zoom %s",
+             n, x, y, n == 2 ? "IN" : "OUT");
+}
+
 void sdgoods_console_ext_cmd(char c)
 {
     /* ---- 串口配网收负载：'#'（或万一被转发的 CR/LF）结束 ---- */
@@ -187,10 +250,10 @@ void sdgoods_console_ext_cmd(char c)
         break;
 
     case 'i':
-        ESP_LOGI(TAG, "wifi state=%d ssid=\"%s\" ip=\"%s\" saved=\"%s\" reason=%d",
+        ESP_LOGI(TAG, "wifi state=%d ssid=\"%s\" ip=\"%s\" saved=\"%s\" reason=%d zoomL=%d",
                  (int)sdgoods_wifi_state(), sdgoods_wifi_sta_ssid(),
                  sdgoods_wifi_sta_ip(), sdgoods_wifi_saved_ssid(),
-                 sdgoods_wifi_last_reason());
+                 sdgoods_wifi_last_reason(), ui_shipais_zoom_level());
         shipais_net_log_status();
         break;
 
@@ -205,9 +268,23 @@ void sdgoods_console_ext_cmd(char c)
         ESP_LOGI(TAG, "synth tap center");
         break;
 
-    case 'y':   /* 点空白海面（左下角，远离霍尔木兹船群）：验证「点空白切档」 */
+    case 'y':   /* 点空白海面（左下角，远离霍尔木兹船群）：单点已不再切档，应无动作 */
         sdgoods_tap_synth(72, 300, 0, 0, 2);
-        ESP_LOGI(TAG, "synth tap empty sea (72,300) -> expect span toggle");
+        ESP_LOGI(TAG, "synth tap empty sea (72,300) -> expect nothing (single tap)");
+        break;
+
+    case 'z':   /* 双击：放大一级 */
+        multi_tap_start(180, 180, 2);
+        break;
+
+    case 'Z':   /* 三击：缩小一级 */
+        multi_tap_start(180, 180, 3);
+        break;
+
+    /* '1'..'5' = 直接跳档 0..4（0 = 全球总览，4 = 最深）。截屏脚本专用：
+     * 每次开串口都会复位，靠连击攒出来的档位在截屏前就回默认了。 */
+    case '1': case '2': case '3': case '4': case '5':
+        zoom_to(c - '1');
         break;
 
     case 'h':   /* 点第一艘船：验证最近邻命中 + 浮窗 */

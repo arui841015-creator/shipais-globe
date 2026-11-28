@@ -88,7 +88,7 @@ static const int BRASS_D_R = 13, BRASS_D_G = 20, BRASS_D_B = 4;  /* 110,82,38 */
 /* ---- 查找表（init 时用浮点算一次）---- */
 static int16_t  s_cosc_q14[257];     /* √(1-r²)，索引 r2 高位 */
 static int16_t  s_asin_deg64[1025];  /* asin，deg*64 */
-static int16_t  s_atan_deg64[1025];  /* atan(i/1024)，deg*64（0..2880） */
+static int16_t  s_atan_deg64[1026];  /* atan(i/1024)，deg*64（0..2880） */
 static int16_t  s_clat_q14[257];     /* cos(asin(s))，索引 |s| 高位 */
 static uint16_t s_sea565[256];       /* 256 级光照，避免 32 级量化出斜条带 */
 static uint16_t s_land565[256];
@@ -175,11 +175,14 @@ static void build_tables(void)
         float s = (float)i / 256.0f;
         s_clat_q14[i] = (int16_t)(sqrtf(1.0f - s * s) * 16384.0f + 0.5f);
     }
-    for (int i = 0; i <= 1024; i++) {
-        float x = (float)i / 512.0f - 1.0f;      /* asin 自变量 -1..1 */
-        s_asin_deg64[i] = (int16_t)(asinf(x) * RAD2DEG * 64.0f +
-                                    (x >= 0 ? 0.5f : -0.5f));
-        float t = (float)i / 1024.0f;             /* atan 自变量 0..1 */
+    for (int i = 0; i <= 1025; i++) {
+        float x = (float)i / 512.0f - 1.0f;      /* asin 自变量 -1..1（i>1024 时钳位） */
+        if (x >  1.0f) x =  1.0f;
+        if (x < -1.0f) x = -1.0f;
+        s_asin_deg64[i > 1024 ? 1024 : i] =
+            (int16_t)(asinf(x) * RAD2DEG * 64.0f + (x >= 0 ? 0.5f : -0.5f));
+        int it = i > 1024 ? 1024 : i;             /* atan 自变量 0..1 */
+        float t = (float)it / 1024.0f;
         s_atan_deg64[i] = (int16_t)(atanf(t) * RAD2DEG * 64.0f + 0.5f);
     }
 }
@@ -228,7 +231,14 @@ static inline __attribute__((always_inline)) int asin_deg64(int slat)
     return a + ((b - a) * frac >> 5);
 }
 
-/* atan2(y,x) → 角度 deg*64（±11520） */
+/* atan2(y,x) → 角度 deg*64（±11520）
+ *
+ * 精度说明（高倍放大后才看得出来，别改回不插值的版本）：
+ * 表是按 atan(i/1024) 建的，旧版直接取 s_atan_deg64[r] ⇒ 角度被量化到
+ * 0.056°。默认 50° 档每像素 0.146°，还看不出来；放大到 9° 档每像素 0.026° 时，
+ * 这 0.056° 的台阶就变成 2~3px 的竖条 —— 经纬网和海岸线会呈梳齿状。
+ * 改成 Q14 索引 + 4 位小数插值后，量化降到 0.0035°（≈0.15px），肉眼无感。
+ * 注意 (mn<<14) 的上限是 16384*16384=2.68e8，仍在 int32 内，不会溢出。 */
 static inline __attribute__((always_inline)) int atan2_deg64(int y, int x)
 {
     int ax = x < 0 ? -x : x;
@@ -238,9 +248,11 @@ static inline __attribute__((always_inline)) int atan2_deg64(int y, int x)
     }
     int mn = ax < ay ? ax : ay;
     int mx = ax < ay ? ay : ax;
-    int r = (mn << 10) / mx;                   /* 0..1024 */
-    if (r > 1024) r = 1024;
-    int a = s_atan_deg64[r];
+    int rq = (mn << 14) / mx;                  /* 0..16384，Q10 索引 + Q4 小数 */
+    if (rq > 16384) rq = 16384;
+    int idx = rq >> 4;
+    int a = s_atan_deg64[idx] +
+            (((s_atan_deg64[idx + 1] - s_atan_deg64[idx]) * (rq & 15)) >> 4);
     /* 注意分支方向：tan 求的是 min/max，当 |y|>|x| 时结果是 atan(|x|/|y|)，
      * 必须用 90° 减回去。写反会让经度场整体扭曲（表现为"地球转到了别处"）。 */
     if (ay > ax) a = 5760 - a;                 /* 5760 = 90°*64 */
@@ -257,9 +269,16 @@ static inline __attribute__((always_inline)) int atan2_deg64(int y, int x)
  * 每一批船进来时把 (lat,lon) 一次性转成地球系单位向量 v，并额外存一个
  * 「航向前方 0.4° 处的点」的单位向量 a。每帧只做绕 Y（经度）与绕 X（纬度）的
  * 两次旋转 —— 全是乘加，没有 sin/cos。2000 条船实测 < 1ms。
+ * 屏幕航向则把两个点都投一次取差分（结果顺手存成 Q10 单位向量，绘制图标时
+ * 直接乘，连 cos/sin 都省了）。
  *
- * 为什么不用 atan2 直接算屏幕航向：船标只有 4~6 px，航向精度 ±3° 看不出差别，
- * 但从两个投影点求方向能自动处理「球面弯曲导致的视觉旋转」，比直接用 COG 正确。
+ * 为什么不用 COG 直接当屏幕航向：从两个投影点求方向能自动处理「球面弯曲
+ * 导致的视觉旋转」，在球缘附近与直接用 COG 能差十几度，那才是真的画错了。
+ *
+ * 图标是**分级大小 + 分型配色 + 拥挤去重**三件套，缺一件都会退回"一团糊"：
+ *   · 分级：屏幕上的船越少（放得越大），单船画得越大（见 ICON[]）；
+ *   · 配色：9 组色相 = 9 类船型，配 1px 深色描边，深浅底都立得住；
+ *   · 去重：12px 占用格，航行船优先，至少隔 12px 才画第二条。
  * =========================================================================== */
 
 typedef struct {
@@ -272,8 +291,10 @@ typedef struct {
 
 typedef struct {
     int16_t x, y;
+    int16_t ux, uy;         /* 屏幕航向单位向量 Q10（1024 = 1.0）：绘制图标时免三角函数 */
     int16_t hdg;            /* 屏幕航向，度；-1 = 静止 */
     uint8_t vis;            /* 1 = 上一帧在这面半球可见 */
+    uint8_t drawn;          /* 0 = 被「拥挤去重」丢掉；1 = 已画出且可点；2 = 只留了老点，不可点 */
 } proj_t;
 
 static mark_t *s_marks;
@@ -299,14 +320,43 @@ static uint16_t c565(int r, int g, int b)
     return c;
 }
 
-/* 船型配色：与 docs/RELAY-PROTOCOL.md §3 一致（行业惯例，和 Digitraffic 同一套） */
+/* ---- 船型配色 --------------------------------------------------------------
+ * 目标：**颜色即船型**，在 10px 的图标上也能一眼分开。
+ * 旧版只有四色、且压得很暗（砖红 196,69,45 / 靛蓝 60,90,128），落在深墨海的
+ * 底色（7,19,26）上几乎同亮度 —— 远看就是一团灰。这里把明度与饱和度一起提，
+ * 再把客船 / 高速船 / 拖轮 / 帆船 / 公务船补齐，共 9 组色相。
+ *
+ * 为什么不用中继返回的 typeName：子集字体没有运行期中文的字形，
+ * 屏上只会是方框（详见 ui_shipais.c 的 popup_render 注释）。
+ * -------------------------------------------------------------------------- */
+typedef struct { uint8_t r, g, b; } rgb_t;
+
+static rgb_t type_rgb(uint8_t t)
+{
+    if (t >= 80 && t <= 89) return (rgb_t){255, 104,  72};   /* 油轮   橙红 */
+    if (t >= 70 && t <= 79) return (rgb_t){ 96, 176, 255};   /* 货船   天蓝 */
+    if (t >= 60 && t <= 69) return (rgb_t){214, 132, 255};   /* 客船   紫   */
+    if (t == 30)            return (rgb_t){168, 236,  96};   /* 渔船   嫩绿 */
+    if (t >= 40 && t <= 49) return (rgb_t){ 72, 236, 216};   /* 高速船 青   */
+    if (t == 31 || t == 32 || t == 33 || t == 52)
+                            return (rgb_t){255, 202,  80};   /* 拖轮   金黄 */
+    if (t == 36 || t == 37) return (rgb_t){255, 144, 200};   /* 帆船   粉   */
+    if (t == 35 || t == 51 || t == 55 || t == 58)
+                            return (rgb_t){236, 242, 248};   /* 公务   白   */
+    return (rgb_t){164, 176, 194};                           /* 其他   银灰 */
+}
+
 static uint16_t type_color(uint8_t t)
 {
-    if (t >= 80 && t <= 89) return c565(214, 92, 62);    /* 油轮：砖红 */
-    if (t == 30)            return c565(126, 166, 84);   /* 渔船：橄榄绿 */
-    if (t >= 70 && t <= 79) return c565(92, 132, 190);   /* 货船：靛蓝 */
-    if (t >= 60 && t <= 69) return c565(160, 132, 196);  /* 客船：紫 */
-    return c565(172, 176, 182);                          /* 其他：灰 */
+    const rgb_t c = type_rgb(t);
+    return c565(c.r, c.g, c.b);
+}
+
+/* 5~20 分钟的老位置：往暖灰拉一半。仍然能看出底色，而不是一律变成灰点。 */
+static uint16_t type_color_stale(uint8_t t)
+{
+    const rgb_t c = type_rgb(t);
+    return c565((c.r + 150) >> 1, (c.g + 140) >> 1, (c.b + 124) >> 1);
 }
 
 static void draw_line(uint16_t *dst, int w, int h, int x0, int y0, int x1, int y1, uint16_t c)
@@ -344,6 +394,205 @@ static void draw_ring(uint16_t *dst, int w, int h, int cx, int cy, int r, uint16
             err += 2 * (y - x) + 1;
         }
     }
+}
+
+/* 实心圆（锚泊 / 靠泊的「点」）。半径 ≤ 9，弦长随 |dy| 单调收缩，不查 sqrt。 */
+static void fill_disc(uint16_t *dst, int w, int h, int cx, int cy, int r, uint16_t c)
+{
+    int dxm = r;
+    const int r2 = r * r;
+    for (int dy = 0; dy <= r; dy++) {
+        while (dxm > 0 && dxm * dxm + dy * dy > r2) {
+            dxm--;
+        }
+        const int ys[2] = { cy - dy, cy + dy };
+        for (int k = 0; k < 2; k++) {
+            if (k == 1 && dy == 0) {
+                break;                  /* 直径那一行别画两遍 */
+            }
+            if ((unsigned)ys[k] >= (unsigned)h) {
+                continue;
+            }
+            uint16_t *row = dst + (size_t)ys[k] * w;
+            for (int x = cx - dxm; x <= cx + dxm; x++) {
+                if ((unsigned)x < (unsigned)w) {
+                    row[x] = c;
+                }
+            }
+        }
+    }
+}
+
+/* 实心三角形（航行船的箭头）。边函数判定，包围盒只有 12x12 左右。 */
+static void fill_tri(uint16_t *dst, int w, int h,
+                     int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c)
+{
+    int minx = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    int maxx = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    int miny = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    int maxy = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx > w - 1) maxx = w - 1;
+    if (maxy > h - 1) maxy = h - 1;
+
+    const int det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (det == 0) {                     /* 退化（三个点共线）：退化成一条线 */
+        draw_line(dst, w, h, x0, y0, x2, y2, c);
+        return;
+    }
+    for (int y = miny; y <= maxy; y++) {
+        uint16_t *row = dst + (size_t)y * w;
+        for (int x = minx; x <= maxx; x++) {
+            const int e0 = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
+            const int e1 = (x0 - x2) * (y - y2) - (y0 - y2) * (x - x2);
+            const int e2 = (x1 - x0) * (y - y0) - (y1 - y0) * (x - x0);
+            if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) {
+                row[x] = c;
+            }
+        }
+    }
+}
+
+/* ---- 图标几何：随缩放长大 ----------------------------------------------------
+ * 屏幕上船越少，单船就可以画得越大（视觉上「离得近」）。旧版固定 6px，
+ * 实测在 360 屏上看不清形状，只剩一个色块 —— 这就是「糊成一团」的直接来源。
+ * 现在默认档（level 1）整箭长约 11px、宽 8px，比旧版将近一倍。
+ * -------------------------------------------------------------------------- */
+typedef struct { int8_t nose, tail, wing, dot; } icon_geo_t;
+
+static const icon_geo_t ICON[5] = {
+    {  5, 3, 3, 3 },    /* 0 = 全球总览（180°） */
+    {  7, 4, 4, 4 },    /* 1 = 50°（默认） */
+    {  8, 4, 5, 5 },    /* 2 = 28° */
+    {  9, 5, 5, 5 },    /* 3 = 16° */
+    { 10, 5, 6, 6 },    /* 4 = 9°  */
+};
+
+/* 画一条船。航行中 = 带 1px 深色描边的实心三角（指向航向）；
+ * 锚泊 / 靠泊 = 带描边的实心圆点（颜色仍然是船型色）。
+ * 描边不是装饰：深墨海与亮羊皮纸陆地的亮度差有 10 倍，没有描边的图标
+ * 总有一半背景会把它吞掉。 */
+static void draw_ship(uint16_t *dst, int w, int h, const proj_t *p,
+                      const icon_geo_t *g, uint16_t fill)
+{
+    const uint16_t edge = c565(10, 9, 8);
+    const int x = p->x, y = p->y;
+
+    if (p->hdg >= 0) {
+        const int ux = p->ux, uy = p->uy;         /* Q10 */
+        const int px = -uy, py = ux;              /* 垂直方向 */
+        /* 先画大一号的深色三角当描边，再压上本色三角 */
+        int hx = (ux * (g->nose + 1)) >> 10, hy = (uy * (g->nose + 1)) >> 10;
+        int bx = (ux * (g->tail + 1)) >> 10, by = (uy * (g->tail + 1)) >> 10;
+        int wx = (px * (g->wing + 1)) >> 10, wy = (py * (g->wing + 1)) >> 10;
+        fill_tri(dst, w, h, x + hx, y + hy,
+                 x - bx + wx, y - by + wy, x - bx - wx, y - by - wy, edge);
+
+        hx = (ux * g->nose) >> 10; hy = (uy * g->nose) >> 10;
+        bx = (ux * g->tail) >> 10; by = (uy * g->tail) >> 10;
+        wx = (px * g->wing) >> 10; wy = (py * g->wing) >> 10;
+        fill_tri(dst, w, h, x + hx, y + hy,
+                 x - bx + wx, y - by + wy, x - bx - wx, y - by - wy, fill);
+    } else {
+        fill_disc(dst, w, h, x, y, g->dot + 1, edge);
+        fill_disc(dst, w, h, x, y, g->dot, fill);
+    }
+}
+
+/* ---- 拥挤聚合 --------------------------------------------------------------
+ * 先看真实数据，否则任何方案都是拍脑袋：
+ *   默认 50° 档时 1° ≈ 6.9px，霍尔木兹一带 1540 条船只落在 **213 个不同像素**上，
+ *   富士拉锚地 79 条挤在同一个像素（相距 0.3 n mile 的两条船只差 0.03px）。
+ *
+ * 于是两条路都错：
+ *   · 全画 → 一个像素叠几十个图标，最后只剩一团墨（用户看到的就是这个）；
+ *   · 按最小间距丢弃 → 1540 条只剩 6~8 个图标，屏幕空得像坏了。
+ *
+ * 正确做法是**聚合而不是丢弃**：按 12px 格子分组，
+ *   格内 1 条 → 画正常箭头/圆点（开阔水域里绝大部分格子都是这种，用户要看的也是这些）；
+ *   ≥2 条     → 画一个团簇圆盘，半径随条数增长，并把条数写在旁边。
+ * 屏幕上一眼能看出「哪里有船、那里有几条」，放大后格子里的条数变少，自然散成单船。
+ * 聚合不改数据：状态栏的船数仍是标记总数。
+ * -------------------------------------------------------------------------- */
+#define CELL_MAX 36                          /* 最小格子 10px：360 / 10 */
+
+static uint16_t s_cell_cnt[CELL_MAX * CELL_MAX];
+static int16_t  s_cell_rep[CELL_MAX * CELL_MAX];
+
+/* 簇计数标签的候选与已占矩形：按条数从大到小落位，撞到已占矩形就放弃。
+ * 不做这一步时，9° 档霍尔木兹一带三个大簇的标签会叠成「153 264 147」一坨
+ * （实拍确认），比不标还糟。 */
+typedef struct {
+    int16_t x, y;          /* 圆盘中心 */
+    int16_t r;
+    int16_t cnt;
+} lbl_t;
+static lbl_t   s_lbl[CELL_MAX * CELL_MAX];
+static int16_t s_lbl_rect[8][4];             /* x, y, w, h */
+static int     s_lbl_n;
+
+/* 5x7 数字点阵：簇计数用。不用 LVGL 字体——船位是直接画进 canvas 像素的，
+ * 混入字体渲染会把这条「每帧纯像素」的快路径打断。
+ * 为什么不是 3x5：3x5 在 1.8 寸屏上 3 与 8、5 与 S 分不出来（实拍确认），
+ * 5x7 才和状态栏字号一样看得清。 */
+static const uint8_t DIG5X7[10][7] = {
+    { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E },   /* 0 */
+    { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E },   /* 1 */
+    { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F },   /* 2 */
+    { 0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E },   /* 3 */
+    { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 },   /* 4 */
+    { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E },   /* 5 */
+    { 0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E },   /* 6 */
+    { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },   /* 7 */
+    { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E },   /* 8 */
+    { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C },   /* 9 */
+};
+
+/* 画一个实心矩形（簇计数的底牌）。坐标允许越界，靠 px_put 裁。 */
+static void fill_rect(uint16_t *dst, int w, int h, int x, int y, int rw, int rh,
+                      uint16_t c)
+{
+    for (int j = 0; j < rh; j++) {
+        for (int i = 0; i < rw; i++) {
+            px_put(dst, w, h, x + i, y + j, c);
+        }
+    }
+}
+
+/* 数字宽 n*(5*sc+sc) - sc，高 7*sc（sc=2 → 每字 12x14） */
+static void draw_num(uint16_t *dst, int w, int h, int x, int y, int val,
+                     uint16_t col, int sc)
+{
+    char s[6];
+    const int n = snprintf(s, sizeof(s), "%d", val > 9999 ? 9999 : val);
+    for (int i = 0; i < n; i++) {
+        const uint8_t *g = DIG5X7[(s[i] - '0') % 10];
+        for (int r = 0; r < 7; r++) {
+            for (int b = 0; b < 5; b++) {
+                if (!(g[r] & (0x10 >> b))) {
+                    continue;
+                }
+                for (int dy = 0; dy < sc; dy++) {
+                    for (int dx = 0; dx < sc; dx++) {
+                        px_put(dst, w, h, x + i * 6 * sc + b * sc + dx,
+                               y + r * sc + dy, col);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* 视野跨度 → 图标档位（与 ui_shipais.c 的 SPAN_LEVELS 对应，这里只做阈值判定，
+ * 免得渲染器依赖 UI 层的档位数组）。 */
+static int level_of_span(float span)
+{
+    if (span >= 120.0f) return 0;
+    if (span >= 38.0f)  return 1;
+    if (span >= 20.0f)  return 2;
+    if (span >= 11.0f)  return 3;
+    return 4;
 }
 
 void shipais_globe_set_markers(const shipais_marker_t *m, int n)
@@ -416,7 +665,10 @@ void shipais_globe_select(int idx)
 
 bool shipais_globe_marker_screen(int idx, int *x, int *y)
 {
-    if (!s_proj || idx < 0 || idx >= s_mark_n || !s_proj[idx].vis) {
+    /* 只认「真的画在屏上、而且点得中」的那一类（drawn==1）。
+     * 被拥挤去重掉（0）和只留了老点（2）的都不行 —— 否则调试命令会选中
+     * 一条屏幕上根本不存在的船，浮窗指向空气。 */
+    if (!s_proj || idx < 0 || idx >= s_mark_n || s_proj[idx].drawn != 1) {
         return false;
     }
     if (x) *x = s_proj[idx].x;
@@ -432,7 +684,7 @@ int shipais_globe_hit(int x, int y)
     int best = -1;
     int32_t best_d2 = 18 * 18;      /* 手指接触面实测 63~79px，18px 半径是"够得着又不误选" */
     for (int i = 0; i < s_mark_n; i++) {
-        if (!s_proj[i].vis) {
+        if (s_proj[i].drawn != 1) {
             continue;
         }
         const int32_t dx = s_proj[i].x - x;
@@ -449,8 +701,12 @@ int shipais_globe_hit(int x, int y)
     return best;
 }
 
-/* 把一批船投到屏幕上并画出来。返回实际画出的条数（日志用）。 */
-static int overlay_draw(uint16_t *dst, int w, int h, float lat0, float lon0, float radius)
+/* 把一批船投到屏幕上并画出来。返回实际画出的条数（日志用）。
+ *
+ * 两遍绘制的原因：先让「航行中」的船占位，再轮到静止船。锚地一叠几十条船时，
+ * 谁先占格完全决定了画面上留下谁 —— 用户想看的是动的那几条。 */
+static int overlay_draw(uint16_t *dst, int w, int h, float lat0, float lon0,
+                        float radius, int level)
 {
     if (!s_marks || s_mark_n == 0 || !s_proj) {
         return 0;
@@ -460,85 +716,195 @@ static int overlay_draw(uint16_t *dst, int w, int h, float lat0, float lon0, flo
     const float cx = (w - 1) * 0.5f, cy = (h - 1) * 0.5f;
     const float lim = BEZEL_IN / radius;    /* 归一化半径上限（黄铜环内沿） */
     const float lim2 = lim * lim;
-    int drawn = 0;
 
+    /* ---- 第一遍：全部投影 + 航向单位向量（绘制阶段不再碰三角函数）---- */
     for (int i = 0; i < s_mark_n; i++) {
         const mark_t *m = &s_marks[i];
-        /* 绕 Y（经度） */
-        const float A = m->vx * cl + m->vy * sl;
+        proj_t *p = &s_proj[i];
+        p->drawn = 0;
+        p->hdg = -1;
+
+        const float A = m->vx * cl + m->vy * sl;      /* 绕 Y（经度） */
         const float B = m->vy * cl - m->vx * sl;
-        /* 绕 X（纬度） */
-        const float gy = cp0 * m->vz - sp0 * A;
+        const float gy = cp0 * m->vz - sp0 * A;       /* 绕 X（纬度） */
         const float gz = sp0 * m->vz + cp0 * A;
         const float gx = B;
 
-        proj_t *p = &s_proj[i];
         if (gz <= 0.02f || gx * gx + gy * gy > lim2) {
             p->vis = 0;
             continue;
         }
         p->vis = 1;
-        p->x = (int16_t)(gx * radius + cx);
-        p->y = (int16_t)(cy - gy * radius);
+        p->x = (int16_t)(gx * radius + cx + (gx >= 0 ? 0.5f : -0.5f));
+        p->y = (int16_t)(cy - gy * radius + (gy <= 0 ? 0.5f : -0.5f));
 
         /* 屏幕航向：把「前方点」也投一次，取差分 */
-        int hdg = -1;
         if (m->sog != 0xFFFF && m->sog >= 5 && m->cog != 0xFFFF) {
             const float A2 = m->ax * cl + m->ay * sl;
             const float B2 = m->ay * cl - m->ax * sl;
             const float gy2 = cp0 * m->az - sp0 * A2;
             const float gz2 = sp0 * m->az + cp0 * A2;
             if (gz2 > 0.02f) {
-                const float sx2 = B2 * radius + cx;
-                const float sy2 = cy - gy2 * radius;
-                const float dx = sx2 - (float)p->x, dy = sy2 - (float)p->y;
-                if (dx * dx + dy * dy > 0.25f) {
+                const float dx = (B2 * radius + cx) - (float)p->x;
+                const float dy = (cy - gy2 * radius) - (float)p->y;
+                const float n2 = dx * dx + dy * dy;
+                if (n2 > 0.25f) {
+                    const float inv = 1024.0f / sqrtf(n2);
+                    p->ux = (int16_t)(dx * inv + (dx >= 0 ? 0.5f : -0.5f));
+                    p->uy = (int16_t)(dy * inv + (dy >= 0 ? 0.5f : -0.5f));
                     float a = atan2f(dy, dx) * RAD2DEG;
                     if (a < 0) a += 360.0f;
-                    hdg = (int)a;
+                    p->hdg = (int16_t)a;
                 }
             }
         }
-        p->hdg = (int16_t)hdg;
+    }
 
-        const int age_s = (m->age15 == 255) ? 9999 : (int)m->age15 * 15;
-        if (age_s > 1200) {
-            /* 20 分钟以上的位置只留一个极淡的点：绝不能把一小时前的位置画成实时船 */
-            px_put(dst, w, h, p->x, p->y, c565(120, 116, 106));
+    /* ---- 第二遍：按优先级绘制 ---- */
+    const icon_geo_t *g = &ICON[level < 0 ? 0 : (level > 4 ? 4 : level)];
+    int cell = g->nose + g->tail + 2;             /* 12~17px：图标不至于互相压住 */
+    if (cell < 10) cell = 10;
+    memset(s_cell_cnt, 0, sizeof(s_cell_cnt));
+    s_lbl_n = 0;
+    int drawn = 0;
+
+    /* ---- 第二遍 A：落格分组（选出每格的代表船：航行中 > 数据新）---- */
+    for (int i = 0; i < s_mark_n; i++) {
+        proj_t *p = &s_proj[i];
+        p->drawn = 0;
+        if (!p->vis) {
             continue;
         }
-
-        uint16_t c = type_color(m->type);
-        const bool stale = (age_s > 300);
-        if (stale) {
-            /* 5~20 分钟：降饱和（往灰里拉），肉眼一眼能分出"这不是新数据" */
-            c = c565(150, 146, 138);
+        const mark_t *m = &s_marks[i];
+        const int age_s = (m->age15 == 255) ? 9999 : (int)m->age15 * 15;
+        if (age_s > 1200) {
+            p->drawn = 2;                          /* 20 分钟以上：只留淡点，不参与聚合 */
+            continue;
         }
-
-        const int x = p->x, y = p->y;
-        if (hdg >= 0) {
-            /* 航行中：箭头（鼻尖 + 两个尾翼 + 脊线），6px 长 */
-            const float a = (float)hdg * DEG2RAD;
-            const float ca = cosf(a), sa = sinf(a);
-            const int nx = x + (int)(ca * 4.0f),        ny = y + (int)(sa * 4.0f);
-            const int lx = x - (int)(ca * 2.0f - sa * 2.2f);
-            const int ly = y - (int)(sa * 2.0f + ca * 2.2f);
-            const int rx = x - (int)(ca * 2.0f + sa * 2.2f);
-            const int ry = y - (int)(sa * 2.0f - ca * 2.2f);
-            draw_line(dst, w, h, nx, ny, lx, ly, c);
-            draw_line(dst, w, h, nx, ny, rx, ry, c);
-            draw_line(dst, w, h, nx, ny, x - (int)(ca * 1.5f), y - (int)(sa * 1.5f), c);
-        } else if (m->navstat == 7 || m->navstat == 8 || m->sog == 0xFFFF) {
-            px_put(dst, w, h, x, y, c);                 /* 状态未知：一个点 */
+        const int cx = p->x / cell, cy = p->y / cell;
+        if (cx < 0 || cy < 0 || cx >= CELL_MAX || cy >= CELL_MAX) {
+            continue;
+        }
+        const int k = cy * CELL_MAX + cx;
+        if (s_cell_cnt[k] == 0) {
+            s_cell_rep[k] = (int16_t)i;
         } else {
-            draw_ring(dst, w, h, x, y, 3, c);           /* 锚泊 / 靠泊：空心圆 */
+            const proj_t *r = &s_proj[s_cell_rep[k]];
+            const mark_t *rm = &s_marks[s_cell_rep[k]];
+            const bool r_moving = (r->hdg >= 0);
+            const bool i_better = (p->hdg >= 0 && !r_moving) ||
+                                  ((p->hdg >= 0) == r_moving && m->age15 < rm->age15);
+            if (i_better) {
+                s_cell_rep[k] = (int16_t)i;
+            }
         }
+        s_cell_cnt[k]++;
+    }
 
-        if (i == s_sel) {
-            draw_ring(dst, w, h, x, y, 7, c565(255, 232, 168));
-            draw_ring(dst, w, h, x, y, 8, c565(150, 120, 60));
+    /* ---- 第二遍 B：逐格绘制 ---- */
+    for (int k = 0; k < CELL_MAX * CELL_MAX; k++) {
+        const int cnt = s_cell_cnt[k];
+        if (!cnt) {
+            continue;
         }
+        const int i = s_cell_rep[k];
+        proj_t *p = &s_proj[i];
+        const mark_t *m = &s_marks[i];
+        const int age_s = (m->age15 == 255) ? 9999 : (int)m->age15 * 15;
+        const uint16_t c = (age_s > 300) ? type_color_stale(m->type)
+                                         : type_color(m->type);
+        p->drawn = 1;                              /* 可点（簇也按代表船响应） */
         drawn++;
+
+        if (cnt == 1) {
+            draw_ship(dst, w, h, p, g, c);
+            continue;
+        }
+        /* 簇：圆盘半径随条数走（3→8px） */
+        int r = 3;
+        if (cnt >= 4)   r++;
+        if (cnt >= 10)  r++;
+        if (cnt >= 30)  r++;
+        if (cnt >= 100) r++;
+        if (cnt >= 300) r++;
+        fill_disc(dst, w, h, p->x, p->y, r + 1, c565(10, 9, 8));
+        fill_disc(dst, w, h, p->x, p->y, r, c);
+        if (cnt >= 100) {
+            /* 只给大簇标数字，先攒候选，等所有圆盘画完再统一落位（下面那段），
+             * 这样标签压到别的标签时才有机会让位给更大的簇。 */
+            if (s_lbl_n < (int)(sizeof(s_lbl) / sizeof(s_lbl[0]))) {
+                s_lbl[s_lbl_n].x = p->x;
+                s_lbl[s_lbl_n].y = p->y;
+                s_lbl[s_lbl_n].r = (int16_t)r;
+                s_lbl[s_lbl_n].cnt = (int16_t)(cnt > 9999 ? 9999 : cnt);
+                s_lbl_n++;
+            }
+        }
+    }
+
+    /* ---- 老数据：淡点单独画（不占格）---- */
+    for (int i = 0; i < s_mark_n; i++) {
+        if (s_proj[i].vis && s_proj[i].drawn == 2) {
+            px_put(dst, w, h, s_proj[i].x, s_proj[i].y, c565(120, 116, 106));
+        }
+    }
+
+    /* ---- 簇计数标签：条数从大到小落位，撞到已占矩形就让位 ----
+     * 白字直接压在羊皮纸陆地上几乎看不清，所以垫一块深色底牌；
+     * 5x7 点阵 ×2 = 每字 12x14px，和状态栏字号相当。 */
+    for (int a = 1; a < s_lbl_n; a++) {                 /* 插入排序：cnt 降序 */
+        const lbl_t t = s_lbl[a];
+        int b = a - 1;
+        while (b >= 0 && s_lbl[b].cnt < t.cnt) {
+            s_lbl[b + 1] = s_lbl[b];
+            b--;
+        }
+        s_lbl[b + 1] = t;
+    }
+    const int max_lbl = (int)(sizeof(s_lbl_rect) / sizeof(s_lbl_rect[0]));
+    int placed = 0;
+    for (int a = 0; a < s_lbl_n && placed < max_lbl; a++) {
+        char s[6];
+        const int n = snprintf(s, sizeof(s), "%d", s_lbl[a].cnt);
+        const int tw = n * 12 - 2, th = 14;
+        const int tx = s_lbl[a].x - tw / 2;
+        const int ty = s_lbl[a].y - s_lbl[a].r - th - 6;
+        const int rx = tx - 4, ry = ty - 4, rw = tw + 8, rh = th + 8;
+        bool clash = false;
+        for (int b = 0; b < placed; b++) {
+            /* 留 4px 间隙：两个标签背靠背挨着时会连成一条「153 264」的长条，
+             * 看着像一个大数字（实拍确认过）。 */
+            if (rx - 4 < s_lbl_rect[b][0] + s_lbl_rect[b][2] &&
+                s_lbl_rect[b][0] < rx + rw + 4 &&
+                ry - 4 < s_lbl_rect[b][1] + s_lbl_rect[b][3] &&
+                s_lbl_rect[b][1] < ry + rh + 4) {
+                clash = true;
+                break;
+            }
+        }
+        if (clash) {
+            continue;                                   /* 挤不下：宁可少标，不叠字 */
+        }
+        s_lbl_rect[placed][0] = (int16_t)rx;
+        s_lbl_rect[placed][1] = (int16_t)ry;
+        s_lbl_rect[placed][2] = (int16_t)rw;
+        s_lbl_rect[placed][3] = (int16_t)rh;
+        placed++;
+        fill_rect(dst, w, h, rx, ry, rw, rh, c565(14, 13, 16));
+        draw_num(dst, w, h, tx, ty, s_lbl[a].cnt, c565(250, 246, 238), 2);
+    }
+
+    /* 选中的船最后画：它可能刚被去重掉，也可能压在别人身下 */
+    if (s_sel >= 0 && s_sel < s_mark_n && s_proj[s_sel].vis) {
+        proj_t *p = &s_proj[s_sel];
+        const mark_t *m = &s_marks[s_sel];
+        const int age_s = (m->age15 == 255) ? 9999 : (int)m->age15 * 15;
+        const uint16_t c = (age_s > 300) ? type_color_stale(m->type)
+                                         : type_color(m->type);
+        draw_ring(dst, w, h, p->x, p->y, g->dot + 4, c565(255, 232, 168));
+        draw_ring(dst, w, h, p->x, p->y, g->dot + 5, c565(150, 120, 60));
+        draw_ship(dst, w, h, p, g, c);
+        p->drawn = 1;                     /* 允许点中 */
     }
     return drawn;
 }
@@ -764,6 +1130,14 @@ uint32_t shipais_globe_render(uint16_t *dst, int w, int h,
                 }
             }
 
+            /* 舷窗环之外一律黑。放大后球面半径远超屏幕，屏幕四角会落在
+             * 「环外」—— 不裁的话那里仍画着地图，看起来像舷窗外漏了一块海。
+             * 全球档本来就整片黑（r2 > Q28_ONE 已在上面置零），所以这条
+             * 只对高倍档起作用。 */
+            if (r2 > i_r2_out) {
+                cr = cg = cb = 0;
+            }
+
             cr = clampi(cr, 0, 31);
             cg = clampi(cg, 0, 63);
             cb = clampi(cb, 0, 31);
@@ -790,10 +1164,11 @@ uint32_t shipais_globe_render(uint16_t *dst, int w, int h,
         }
     }
 
-    int ships = overlay_draw(dst, w, h, v->lat0, v->lon0, radius);
+    const int level = level_of_span(span);
+    int ships = overlay_draw(dst, w, h, v->lat0, v->lon0, radius, level);
 
     uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
-    ESP_LOGI(TAG, "render %dx%d q=%d span=%.1f zoom=%.2f R=%.0f -> %u px %d ships in %u ms",
-             w, h, q, span, zoom, radius, px_count, ships, us / 1000);
+    ESP_LOGI(TAG, "render %dx%d q=%d span=%.1f L%d zoom=%.2f R=%.0f -> %u px %d icons/%d ships in %u ms",
+             w, h, q, span, level, zoom, radius, px_count, ships, s_mark_n, us / 1000);
     return us;
 }

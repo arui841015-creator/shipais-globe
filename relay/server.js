@@ -114,8 +114,10 @@ function loadSnapshot() {
         sog: s.sog, cog: s.cog, hdg: s.hdg,
         vesselType: s.typeCode != null ? s.typeCode : s.type,
         status: s.navstat != null ? s.navstat : s.status,
-        // 快照是历史数据，但要让设备画出「航行中」的正常点：给 2 分钟的 age
-        postime: new Date(Date.now() - 120_000).toISOString(),
+        // 快照是历史数据，但要让设备画出「航行中」的正常点：postime 在**每次请求**
+        // 现打（见 shipsFromSnapshot）。写死在这里会让中继跑过 20 分钟后所有船
+        // 都被设备判成「超时数据」→ 只剩淡点，症状是「船全没了但状态栏还有数」。
+        postime: null,
         _name: s.name || s.nameCn || "",
       });
     }
@@ -153,7 +155,11 @@ function shipsFromSnapshot(lat, lon, span, maxRows) {
     hit.length = maxRows;
     capped = true;
   }
-  const rows = hit.map((h) => h.s);
+  /* 回放时间戳现打：固定「2 分钟前」。
+   * 打得更远会让设备端 age>20min → 全变淡点；打「现在」则会让 age=0 看起来
+   * 像刚收到 AIS，但这是历史快照 —— 2 分钟既在「新鲜」区间，又不假装实时。 */
+  const replayAt = new Date(Date.now() - 120_000).toISOString();
+  const rows = hit.map((h) => ({ ...h.s, postime: replayAt }));
   const { buf, count, maxAge } = codec.encode(rows, {
     lat, lon, span,
     tilesTotal: 1,

@@ -112,12 +112,12 @@ def build_tables():
     T["clat"] = clat
 
     asin_t = np.zeros(1025, np.int32)
-    atan_t = np.zeros(1025, np.int32)
-    for i in range(1025):
+    atan_t = np.zeros(1026, np.int32)      # 1026 = 1024 索引 + 1 个插值尾项 + 1 冗余
+    for i in range(1026):
         x = i / 512.0 - 1.0
-        asin_t[i] = int(math.asin(max(-1.0, min(1.0, x))) * 57.295779513 * 64
-                        + (0.5 if x >= 0 else -0.5))
-        atan_t[i] = int(math.atan(i / 1024.0) * 57.295779513 * 64 + 0.5)
+        asin_t[min(i, 1024)] = int(math.asin(max(-1.0, min(1.0, x))) * 57.295779513 * 64
+                                   + (0.5 if x >= 0 else -0.5))
+        atan_t[i] = int(math.atan(min(i, 1024) / 1024.0) * 57.295779513 * 64 + 0.5)
     T["asin"] = asin_t
     T["atan"] = atan_t
     return T
@@ -182,9 +182,10 @@ def render(mask, noise, lat0, lon0, span, w=360, h=360, T=None, q=1, dbg=None):
                     ang = 0
                 else:
                     mn, mx = (ax, ay) if ax < ay else (ay, ax)
-                    r = (mn << 10) // mx if mx else 1024
-                    r = min(r, 1024)
-                    a = int(T["atan"][r])
+                    rq = min(16384, (mn << 14) // mx) if mx else 16384
+                    idx_ = rq >> 4
+                    a = int(T["atan"][idx_] +
+                            ((int(T["atan"][idx_ + 1]) - int(T["atan"][idx_])) * (rq & 15) >> 4))
                     if ay > ax:
                         a = 5760 - a
                     if Bq < 0:
@@ -302,8 +303,10 @@ def render(mask, noise, lat0, lon0, span, w=360, h=360, T=None, q=1, dbg=None):
                     ax_, ay_ = x - (w - 1) // 2, (h - 1) // 2 - y
                     mn_, mx_ = (abs(ax_), abs(ay_)) if abs(ax_) < abs(ay_) else (abs(ay_), abs(ax_))
                     if mx_:
-                        rr_ = min(1024, (mn_ << 10) // mx_)
-                        ang_ = int(T["atan"][rr_])
+                        rq_ = min(16384, (mn_ << 14) // mx_)
+                        ix_ = rq_ >> 4
+                        ang_ = int(T["atan"][ix_] +
+                                   ((int(T["atan"][ix_ + 1]) - int(T["atan"][ix_])) * (rq_ & 15) >> 4))
                         if abs(ay_) > abs(ax_):
                             ang_ = 5760 - ang_
                         if ax_ < 0:
