@@ -1,0 +1,35 @@
+[Unit]
+Description=SHIPAIS relay (VOC AIS tiles -> 32B+20B/船的二进制流)
+Documentation=file:///opt/shipais/relay/README.md
+After=network-online.target
+Wants=network-online.target
+# 连续快速崩溃时退避，避免刷 journal（systemd 230+ 这两个键必须在 [Unit]）
+StartLimitIntervalSec=300
+StartLimitBurst=20
+
+[Service]
+Type=simple
+User=shipais
+Group=shipais
+WorkingDirectory=/opt/shipais
+# 先用实时数据，VOC 连续失败 12 次自动切本地快照；恢复后自动切回
+Environment=RELAY_PORT=8765
+Environment=RELAY_AUTO_OFFLINE=1
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node relay/server.js
+Restart=always
+RestartSec=3
+
+# 最小权限：中继只需要读自己的目录、监听端口
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/shipais/relay
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
