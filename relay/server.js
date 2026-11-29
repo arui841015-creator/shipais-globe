@@ -32,6 +32,21 @@ const { tilesFor, TILE_AREA_NM2 } = require("./tiles");
 const codec = require("./codec");
 const { buildSchedule } = require("./hotspots");
 
+/* -------------------------------------------------------------- 服务版本号 */
+
+/* 与固件同源：工程根 version.txt（ESP-IDF 的 esp_app_desc.version 也读它）。
+ * 读不到不阻断启动 —— 中继能跑比版本号更重要。 */
+const APP_VERSION = (() => {
+  try {
+    const fs = require("node:fs");
+    const path = require("node:path");
+    return (fs.readFileSync(path.join(__dirname, "..", "version.txt"), "utf8") || "").trim()
+      || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+
 /* ------------------------------------------------------------------ 配置 */
 
 const CFG = {
@@ -477,6 +492,9 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: "shipais-relay",
         version: 1,
+        /* 与固件同源：工程根 version.txt。中继与设备报同一个版本号，
+         * 免得「固件 1.0.0 / 中继 1.0.0」各说各话（排查时最费事的一类）。 */
+        appVersion: APP_VERSION,
         uptimeSec: Math.round((Date.now() - stats.startedAt) / 1000),
         serverTime: new Date().toISOString(),
         tile: { dLat: 1.4, areaNm2: Math.round(TILE_AREA_NM2) },

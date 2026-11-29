@@ -71,6 +71,9 @@ relay/.venv/
 relay/cache/
 relay/*.log
 
+# ---- SHIPAIS：中继运行态（pid / 日滚动日志，由 tools/relay_svc.py 生成）----
+relay/logs/
+
 # ---- SHIPAIS：中继运行态（token 缓存含用户的 printId 派生凭证）----
 relay/.token.json
 

@@ -29,6 +29,31 @@ node relay/server.js --port 8765
 
 启动后监听 `0.0.0.0:8765`，设备与电脑需在同一 Wi-Fi。
 
+## 常驻运行（推荐，设备要求中继一直在）
+
+`node relay/server.js` 是前台进程，终端一关就没了。日常请用守护脚本：
+
+```bash
+python tools/relay_svc.py start      # 隐藏窗口常驻，node 挂了自动重拉
+python tools/relay_svc.py status     # pid / 端口 / 版本 / 快照状态（退出码 0 = 健康）
+python tools/relay_svc.py logs -n 60 # 看最近日志（relay/logs/relay-YYYYMMDD.log）
+python tools/relay_svc.py stop
+python tools/relay_svc.py autostart on   # 开机（登录）自启，撤：autostart off
+```
+
+默认以「先实时、失败 12 次自动切快照」模式启动（`RELAY_AUTO_OFFLINE=1`）；
+要强制实时加 `--no-auto-offline`，强制快照加 `--offline`，预热加 `--warm`。
+
+几个约束：
+
+- **本机 `schtasks.exe` / `wmic.exe` 在安全策略黑名单里**，所以自启走
+  「启动」文件夹里的 `SHIPAIS Relay.cmd`（可随时删除），不用计划任务；
+- 本机开着系统代理时，用 `curl http://127.0.0.1:8765/health` 会拿到代理的
+  `502 upstream connect failed` —— 那是代理在替你做 DNS/转发，不是中继挂了。
+  脚本已绕过代理直连；手工验证请加 `curl --noproxy '*'`；
+- 防火墙需放通 node.exe 的入站 `UDP 8766`（发现）与 `TCP 8765`（取数），
+  否则设备日志里会看到 `host=-:8765`（发现不到中继）。
+
 ## 端点
 
 | 方法 | 路径 | 说明 |

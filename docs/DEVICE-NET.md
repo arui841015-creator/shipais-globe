@@ -272,9 +272,23 @@ RELAY_SNAPSHOT=/path/to/ships.json        # 指定快照文件（默认 docs/pre
 
 ## 7. 本机联调步骤
 
+中继必须**一直在**（设备随时可能连上来）。日常用 `tools/relay_svc.py` 而不是直接
+`node relay/server.js`：它是守护进程，node 异常退出会退避重拉，日志按天落在
+`relay/logs/`，`status` 的退出码可直接给脚本判断健康。
+
+三个本机特有的坑，踩过一次就不用再踩：
+
+1. **`schtasks.exe` / `wmic.exe` 在安全策略黑名单里** —— 不能注册计划任务，
+   自启改成「启动」文件夹里的 `SHIPAIS Relay.cmd`（`autostart on/off` 负责增删）；
+2. **系统代理会让 `curl 127.0.0.1:8765` 返回 502 `upstream connect failed`** ——
+   这是代理在替你转发，不是中继挂了；手工验证要加 `--noproxy '*'`；
+3. **防火墙不放通 node.exe 的入站 `UDP 8766`**，设备发现不到中继，
+   日志表现为 `host=-:8765`（广播发出去了、回包被拦）。
+
 ```bash
-# 1) 起中继（会打印 UDP 发现端口）
-node relay/server.js --warm
+# 1) 起中继（隐藏窗口常驻，node 挂了自动重拉）
+python tools/relay_svc.py start --warm
+python tools/relay_svc.py status          # 退出码 0 = 健康；打印版本 / 端口 / 快照状态
 
 # 2) 烧录
 python tools/idfrun.py -B build_shipais -p COM28 flash
