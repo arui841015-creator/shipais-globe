@@ -78,6 +78,20 @@ I (11043) sdgoods_wifi: sta associated, waiting for ip               ← 70ms �
 - 中继侧实现见 `relay/server.js` 的「UDP 自动发现」段（`RELAY_DISCO_PORT`，默认 8766）。
 - 真机实测：拿到 IP 后 **400 ms** 就完成发现（`relay discovered: 192.168.1.5:8765`）。
 
+### 2.1 坑：`reuseAddr` 会让中继「假成功」绑定，设备永远 NO RELAY
+
+node `dgram` 建 socket 时**不能用 `reuseAddr: true`**。Windows 的 `SO_REUSEADDR` 允许第二个进程
+也「成功」绑定同一个 UDP 端口，但报文只投给其中一个 —— 现象是：
+
+- 中继日志明明打印了 `UDP 发现端口 8766`（bind 回调确实被调用）；
+- `curl /health` 正常、TCP 8765 正常取数；
+- 设备开机就显示 `NO RELAY`，`i` 命令回 `online=0 host=-:8765`；
+- 最迷惑的一点：**重启中继前后行为不一致**（旧实例残留时新实例绑了个聋子）。
+
+现在改 `reuseAddr: false`，冲突会直接报 `EADDRINUSE` 并提示「旧实例没退干净」。
+自测一条命令就能验：
+`python -c "import socket;s=socket.socket(2,2);s.settimeout(3);s.sendto(b'SHIPAIS-DISCOVER 1',('127.0.0.1',8766));print(s.recvfrom(256)[0])"`
+
 ## 3. 船位：二进制，不做 JSON
 
 `GET /ships?lat&lon&span&sync=6&max=2048` → 32B 头 + N×20B（见 `docs/RELAY-PROTOCOL.md`）。

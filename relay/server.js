@@ -363,7 +363,7 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
   // 合并
   const rows = [];
   let ready = 0;
-  let stale = false;
+  let staleTiles = 0;
   let failed = false;
   for (const t of tiles) {
     const c = cache.get(t.key);
@@ -372,7 +372,7 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
       failed = true;
       continue;
     }
-    if (!fresh(c)) stale = true;
+    if (!fresh(c)) staleTiles++;
     if (usable(c)) {
       ready++;
       for (const r of c.rows) {
@@ -384,6 +384,13 @@ async function shipsFor(lat, lon, span, syncOverride, typeMatch, maxRows) {
       }
     }
   }
+
+  /* 「过期」的判定阈值：**不能是「有一片过期就算」**。
+   * 瓦片 TTL 90s，而热点轮播 55 站 × 3s = 165s 一轮，所以实时模式下
+   * 总有几片刚过 90s —— 按「任一过期」会把 SNAP 标成常亮，等于永远在
+   * 报「数据是快照」，用户就没法判断新鲜度了（实测 cov=100% 仍显示 SNAP）。
+   * 一片晚刷十秒不代表数据不可信；**过期瓦片超过 30%** 才是真的降级。 */
+  const stale = ready > 0 && staleTiles / ready > 0.3;
 
   /* 上限裁剪：屏幕只有 360px，2000 条以上纯属互相遮挡。
    * 取舍按「瞭望优先级」而不是随机截断：油轮 > 货船 > 渔船 > 客船 > 其他，
@@ -756,7 +763,11 @@ server.listen(CFG.port, CFG.host, async () => {
  * 端口 8766 与 HTTP 的 8765 分开：HTTP 端口可能被占用或改过，发现端口固定。
  */
 const DISCO_PORT = Number(process.env.RELAY_DISCO_PORT || 8766);
-const disco = dgram.createSocket({ type: "udp4", reuseAddr: true });
+/* reuseAddr 必须关：Windows 的 SO_REUSEADDR 允许第二个进程「成功」绑定同一 UDP 端口，
+ * 报文却只投给其中一个 —— 现象是「服务起着、TCP 8765 正常、设备永远 NO RELAY」，
+ * 日志里还打印着 bind 成功，最难查（本次实测就是重启后设备失联的直接原因）。
+ * 独占绑定后冲突会直接报 EADDRINUSE，一眼能看出是旧实例没退干净。 */
+const disco = dgram.createSocket({ type: "udp4", reuseAddr: false });
 disco.on("message", (msg, rinfo) => {
   const text = msg.toString("utf8").trim();
   if (!text.startsWith("SHIPAIS-DISCOVER")) return;
@@ -765,7 +776,13 @@ disco.on("message", (msg, rinfo) => {
     if (!err) console.log(`[disco] ${rinfo.address}:${rinfo.port} <- relay ${CFG.port}`);
   });
 });
-disco.on("error", (e) => console.error("[disco]", e.message));
+disco.on("error", (e) => {
+  console.error(`[disco] ${e.code || ""} ${e.message}`.trim());
+  if (e.code === "EADDRINUSE") {
+    console.error(`[disco] 发现端口 ${DISCO_PORT} 被占用（多半是旧实例没退干净）：`
+                  + "设备将报告 NO RELAY，请先 relay_svc stop 再 start");
+  }
+});
 disco.bind(DISCO_PORT, () => {
   try { disco.setBroadcast(true); } catch {}
   console.log(`  UDP 发现端口 ${DISCO_PORT}（设备广播 SHIPAIS-DISCOVER 即可拿到本机地址）`);
