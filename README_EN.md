@@ -24,7 +24,7 @@ The three project documents are written in Chinese:
 Quick start:
 
 ```bash
-git clone <this repo> SHIPAIS && cd SHIPAIS
+git clone https://github.com/arui841015-creator/shipais-globe.git SHIPAIS && cd SHIPAIS
 export SDGOODS_IDF_ROOT=/path/to/idf-root          # see docs/INSTALL.md §3
 python tools/idfrun.py -B build_shipais build
 python tools/idfrun.py -B build_shipais -p COM47 flash

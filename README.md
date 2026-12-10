@@ -25,7 +25,7 @@
 ### 五分钟跑起来
 
 ```bash
-git clone <本仓库地址> SHIPAIS && cd SHIPAIS
+git clone https://github.com/arui841015-creator/shipais-globe.git SHIPAIS && cd SHIPAIS
 
 # 1) 编译烧录（SDGOODS_IDF_ROOT 见 docs/INSTALL.md 第 3 节）
 python tools/idfrun.py -B build_shipais build

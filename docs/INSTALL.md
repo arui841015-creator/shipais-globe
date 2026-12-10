@@ -38,7 +38,7 @@
 ## 2. 获取代码
 
 ```bash
-git clone <本仓库地址> SHIPAIS
+git clone https://github.com/arui841015-creator/shipais-globe.git SHIPAIS
 cd SHIPAIS
 ```
 
