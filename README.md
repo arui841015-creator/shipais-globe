@@ -6,6 +6,53 @@
 [![平台层: Apache-2.0](https://img.shields.io/badge/platform-Apache--2.0-blue.svg)](LICENSE)
 [![应用层: Apache-2.0](https://img.shields.io/badge/apps-Apache--2.0-blue.svg)](LICENSING.md)
 
+## 🚢 本仓库当前内容：船舶瞭望（SHIPAIS）
+
+> 一块 360×360 圆屏徽章，把全球 AIS 船位铺在球面地球仪上：拖动转球、五档缩放、
+> 密集锚地自动聚合计数、点船查档案。数据来自船视宝（VOC），由局域网中继切瓦片、
+> 并发拉取、压缩成 20 字节/艘下发。
+
+```
+① 设备固件（ESP32-S3 圆屏） ──WiFi──▶ ② 局域网中继（node） ──HTTPS──▶ ③ 船视宝 VOC
+```
+
+| 文档 | 内容 |
+|---|---|
+| **[docs/INSTALL.md](docs/INSTALL.md)** | **安装**：硬件与软件依赖、ESP-IDF v5.5 隔离安装、中继启动、VOC 授权、装完自检、云服务器部署 |
+| **[docs/FLASH.md](docs/FLASH.md)** | **烧录**：接线与端口、编译、烧录、串口三大坑、两种配网、首启自检、烧录故障排查 |
+| **[docs/USAGE.md](docs/USAGE.md)** | **使用**：屏幕布局与状态栏、手势表、五档缩放、配色与聚合图例、浮窗、中继运维、串口命令、故障排查、已知限制 |
+
+### 五分钟跑起来
+
+```bash
+git clone <本仓库地址> SHIPAIS && cd SHIPAIS
+
+# 1) 编译烧录（SDGOODS_IDF_ROOT 见 docs/INSTALL.md 第 3 节）
+python tools/idfrun.py -B build_shipais build
+python tools/idfrun.py -B build_shipais -p COM47 flash
+
+# 2) 中继（另一台常开的机器，与设备同一个 2.4GHz WiFi）
+python tools/relay_svc.py start --warm
+python tools/relay_svc.py status
+
+# 3) 配网（cred.txt = 两行：SSID / 密码）
+python tools/shipais_cli.py -p COM47 prov --from-file cred.txt --watch 20
+```
+
+### 这一版有什么（v1.0.0）
+
+- **球面渲染**全整数管线（热路径无 sin/cos），360×360 全帧 285~300ms，拖动 3×3 块降级、松手补全帧；
+- **五档缩放** 180° → 50° → 28° → 16° → 9°，双击逐级放大、三击逐级缩回；
+- **9 组船型配色** + **12~17px 格子聚合**：实测 50° 档 1540 艘船只落在 213 个像素上
+  （单个锚地 79 条同像素），按最小间距丢弃只剩 6~8 个图标 —— 所以必须聚合，不是去重；
+- **点选浮窗**：船名 / 类型 / 船旗 / 速度 + 航行状态 / 数据年龄 / 船长，18px 最近邻命中；
+- **离线兜底**：VOC 不可用时中继自动回放快照，设备状态栏诚实标注 `SNAP`；
+- **中继常驻**：守护 + 退避重拉 + 登录自启 + systemd / Docker 云端部署包。
+
+---
+
+以下为**上游基础工程（谷仓次元屏 SDK）**的原始说明。
+
 > [!IMPORTANT]
 > 本工程是谷仓次元屏（谷仓电子徽章）设备的二次开发基础工程，
 > 著作权及相关权利归 **深圳希德创新网络有限公司（SDGOODS）** 所有。
@@ -365,6 +412,15 @@ LICENSING.md  TRADEMARK.md  NOTICE  LICENSE
 
 | 文档 | 内容 |
 |---|---|
+| **[docs/INSTALL.md](docs/INSTALL.md)** | ★ 本项目安装：依赖、ESP-IDF v5.5、中继、VOC 授权、自检 |
+| **[docs/FLASH.md](docs/FLASH.md)** | ★ 本项目烧录：编译、烧录、配网、首启自检 |
+| **[docs/USAGE.md](docs/USAGE.md)** | ★ 本项目使用：手势、图例、浮窗、中继运维、串口命令 |
+| [`docs/DEVICE-NET.md`](docs/DEVICE-NET.md) | 设备端实现细节：配网时序、UDP 发现、船位协议、投影与交互 |
+| [`docs/RELAY-PROTOCOL.md`](docs/RELAY-PROTOCOL.md) | 中继二进制协议：32B 头 + 20B/艘 字段表 |
+| [`docs/VERSIONING.md`](docs/VERSIONING.md) | 版本号规则与发布纪律 |
+| [`relay/README.md`](relay/README.md) | 中继端点、瓦片策略、环境变量、实测数据 |
+| [`relay/deploy/DEPLOY.md`](relay/deploy/DEPLOY.md) | 云端部署（systemd / Docker / 一键脚本） |
+| [`CHANGELOG.md`](CHANGELOG.md) | 更新日志 |
 | [`AGENTS.md`](AGENTS.md) | ★ AI 改代码的编译方式、两层边界、硬约束、提交前检查清单 |
 | [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) | 开发环境要求与安装（Python / ESP-IDF / esptool） |
 | [`docs/BUILD.md`](docs/BUILD.md) | 编译 / 烧录 / 打包分发 |

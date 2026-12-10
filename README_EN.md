@@ -6,6 +6,36 @@
 [![Platform layer: Apache-2.0](https://img.shields.io/badge/platform-Apache--2.0-blue.svg)](LICENSE)
 [![App layer: Apache-2.0](https://img.shields.io/badge/apps-Apache--2.0-blue.svg)](LICENSING.md)
 
+## 🚢 What this repository currently contains: SHIPAIS
+
+> A 360×360 round-screen badge that plots live AIS vessel positions on a spherical globe:
+> drag to rotate, five zoom levels, automatic clustering in crowded anchorages, tap a vessel
+> for its profile. Data comes from the 船视宝 (VOC) AIS platform through a LAN relay that tiles
+> the viewport, fetches concurrently, and packs 20 bytes per vessel.
+
+The three project documents are written in Chinese:
+
+| Doc | Content |
+|---|---|
+| **[docs/INSTALL.md](docs/INSTALL.md)** | Install: dependencies, isolated ESP-IDF v5.5, relay, VOC credentials, self-check, cloud deploy |
+| **[docs/FLASH.md](docs/FLASH.md)** | Flash: wiring, build, flash, serial pitfalls, two provisioning paths, first-boot checks |
+| **[docs/USAGE.md](docs/USAGE.md)** | Usage: screen layout, gestures, zoom levels, colour/cluster legend, popup, relay ops, serial commands, troubleshooting |
+
+Quick start:
+
+```bash
+git clone <this repo> SHIPAIS && cd SHIPAIS
+export SDGOODS_IDF_ROOT=/path/to/idf-root          # see docs/INSTALL.md §3
+python tools/idfrun.py -B build_shipais build
+python tools/idfrun.py -B build_shipais -p COM47 flash
+python tools/relay_svc.py start --warm             # relay, on an always-on machine
+python tools/shipais_cli.py -p COM47 prov --from-file cred.txt   # serial provisioning
+```
+
+---
+
+The rest of this file is the **upstream base project (SDGOODS badge SDK)** documentation.
+
 > [!IMPORTANT]
 > This repository is the base project for second development on the **SDGOODS Electronic Badge** device.
 > Copyright and related rights belong to **Shenzhen Seed Innovation Network Co., Ltd. (SDGOODS)**.
