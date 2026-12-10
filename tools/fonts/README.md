@@ -6,7 +6,7 @@
 
 ```bash
 python3 tools/fetch_fonts.py   # 从上游官方渠道下载
-python3 tools/gen_fonts.py     # 扫描工程字符集，生成 components/sdgoods_board/fonts/*.c
+python3 tools/gen_fonts.py     # 扫描工程字符集，生成 components/bd_board/fonts/*.c
 ```
 
 ## 源文件与许可
@@ -19,4 +19,4 @@ python3 tools/gen_fonts.py     # 扫描工程字符集，生成 components/sdgoo
 两个上游项目均以 SIL Open Font License 1.1 授权：源文件可自由下载、使用、
 再分发（不得单独出售字体文件本身）。生成的子集衍生字体沿用 OFL 1.1，
 完整许可文本见
-[`components/sdgoods_board/fonts/OFL.txt`](../components/sdgoods_board/fonts/OFL.txt)。
+[`components/bd_board/fonts/OFL.txt`](../components/bd_board/fonts/OFL.txt)。

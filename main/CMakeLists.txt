@@ -1,8 +1,8 @@
 # main/ —— 应用层（二次开发主要在这里）
 #
 # 平台层（屏 / 触摸 / 音频 / LVGL 移植 / 应用框架 / 字体）是独立组件：
-#   components/sdgoods_board/
-# 应用层通过 REQUIRES sdgoods_board 使用它，一行 #include "sdgoods_board.h" 即可。
+#   components/bd_board/
+# 应用层通过 REQUIRES bd_board 使用它，一行 #include "bd_board.h" 即可。
 
 idf_component_register(
     SRCS
@@ -24,7 +24,7 @@ idf_component_register(
         # --- shipais 球面光栅化（纯计算，不碰 LVGL 对象） ---
         "apps/shipais_globe.c"
 
-        # --- 配网页（移植自 VibecodingPet 派工工程，界面复用平台 sdgoods_wifi.h） ---
+        # --- 配网页（移植自 VibecodingPet 派工工程，界面复用平台 bd_wifi.h） ---
         "apps/ui_wifi_page.c"
 
         # --- 设备端数据链路：中继发现 + /ships 二进制 + /vessel 档案 ---
@@ -45,8 +45,8 @@ idf_component_register(
         "assets/noise.bin"      # 64x64 8bpp 可平铺噪声，4096 B
 
     REQUIRES
-        sdgoods_board
-        sdgoods_launcher
+        bd_board
+        bd_launcher
         esp_http_client
         json
         bt

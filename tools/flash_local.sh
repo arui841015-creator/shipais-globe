@@ -1,10 +1,10 @@
 #!/bin/bash
-# 谷仓次元屏 · 本地调试一键烧录（仅用于开发阶段自测，不走平台）
+# 圆屏开发板 · 本地调试一键烧录（仅用于开发阶段自测，不走平台）
 #
 # 烧录内容：
 #   0x0      platform/prebuilt/bootloader.bin      （平台官方引导，勿改）
 #   0x8000    platform/prebuilt/partition-table.bin（平台官方分区表，勿改）
-#   0x10000   <build>/SDGOODS_EBADGE.bin           （你刚编译出来的 app）
+#   0x10000   <build>/BD_EBADGE.bin           （你刚编译出来的 app）
 #
 # 说明：平台正式安装会用自己的引导层 + 你的 app 自动拼接，这里只是本地自测，
 #       所以直接烧平台预编译的 bootloader / partition-table，避免开发者自己编引导层。
@@ -21,7 +21,7 @@ PREBUILT="$ROOT/platform/prebuilt"
 BUILD="build_pub"
 PORT=""
 BAUD="115200"
-APP_BIN="SDGOODS_EBADGE.bin"
+APP_BIN="BD_EBADGE.bin"
 
 usage() { echo "用法: $0 [-p 串口] [-b 构建目录] [-B 波特率]"; exit 1; }
 while getopts "p:b:B:" o; do
@@ -105,4 +105,4 @@ env -u CODEBUDDY_SAFE_DELETE_SANDBOX \
                0x10000 "$APP"
 
 echo
-echo "✓ 烧录完成。本地调试固件已写入；正式发布请走开放平台（tools/pack_app.py + 平台提审）。"
+echo "✓ 烧录完成。本地调试固件已写入；发布用 tools/pack_app.py 打包。"

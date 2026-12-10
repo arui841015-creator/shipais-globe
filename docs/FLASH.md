@@ -1,6 +1,6 @@
 # 编译与烧录
 
-前置：已按 [INSTALL.md](INSTALL.md) 第 3 节装好 ESP-IDF v5.5 并设好 `SDGOODS_IDF_ROOT`。
+前置：已按 [INSTALL.md](INSTALL.md) 第 3 节装好 ESP-IDF v5.5 并设好 `BD_IDF_ROOT`。
 
 下面所有命令都在**仓库根目录**执行（即 `SHIPAIS/`）。
 

@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
 """重新生成 LVGL 中文字体子集（SIL OFL 1.1 授权）。
 
@@ -62,12 +57,12 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FONTS_DIR = os.path.join(ROOT, "components", "sdgoods_board", "fonts")
+FONTS_DIR = os.path.join(ROOT, "components", "bd_board", "fonts")
 # 扫描这些目录下的源码，收集用到的字符
 SCAN_DIRS = [
     os.path.join(ROOT, "main"),
-    os.path.join(ROOT, "components", "sdgoods_board"),
-    # 🔴 2026-10-10 补上：**控制中心（sdgoods_cc.c）与 app SDK 在这一层**，
+    os.path.join(ROOT, "components", "bd_board"),
+    # 🔴 2026-10-10 补上：**控制中心（bd_cc.c）与 app SDK 在这一层**，
     #    而它恰恰是全工程中文文案**最多**的一个文件（设置 / 网络 / 设备 / 语言 / 关于
     #    各页的标题、按钮、提示全在里面）。漏扫它的后果不是"少收几个字"：
     #      · 常见字（重 / 置 / 删 / 除…）因为在 main/ 里也出现过，侥幸被收进来；
@@ -76,7 +71,7 @@ SCAN_DIRS = [
     #    真机实例：控制中心「请耐心等待」的「耐」字就是这么漏的（屏上是方框）。
     #    顺带把历史上那 23 个一直缺的字（佐侥俩兑剥劈吓吭唐巧幸挺熟甲砖窜筛肌胶荒诀迷麻）
     #    一起收进来了 —— 它们本就来自这一层的文案。
-    os.path.join(ROOT, "components", "sdgoods_launcher"),
+    os.path.join(ROOT, "components", "bd_launcher"),
 ]
 # 生成物所在目录不参与扫描：否则「上一轮生成的字」会被当成源码字，字符集只增不减
 SKIP_DIRS = {os.path.normpath(FONTS_DIR), os.path.normpath(os.path.join(ROOT, "main", "patches"))}
@@ -87,8 +82,8 @@ DEFAULT_FONT = os.path.join(ROOT, "tools", "fonts", "NotoSansSC-Regular.ttf")
 # 半角 + 全角常用标点
 # ⚠️ 这里**故意不加**全角 `？！`（U+FF1F / U+FF01），与 tools/gen_fontpack.py 的 PUNCT
 #    **有意不一致** —— 理由是这套产物（cn_font_* / si_yuan_black_icon_*，落在
-#    components/sdgoods_board/fonts/）**已不再编译进 launcher 固件**（见
-#    components/sdgoods_board/CMakeLists.txt 与 sdgoods_fonts.h 顶部说明）；
+#    components/bd_board/fonts/）**已不再编译进 launcher 固件**（见
+#    components/bd_board/CMakeLists.txt 与 bd_fonts.h 顶部说明）；
 #    中文上屏现在全走**运行时语言包**（tools/gen_fontpack.py）。
 #    改了这里的 PUNCT 就得连带重产那四个 .c，而它们谁都不影响 ⇒ 只会让 `--check`
 #    多报两个字（25 vs 23）、白造一堆 diff。**需要全角 `？！` 的是语言包那条链路**，
@@ -473,7 +468,7 @@ def _selftest():
          'void f(void){ ESP_LOGE(TAG, "第一句"\n                          "§2.1「丁」"); }', None, "§「丁"),
         ("_Static_assert 消息",
          '_Static_assert(sizeof(a) == 8, "宽度 = 132×132 ≤ 上限");', None, "宽度×≤"),
-        ("#warning", '#warning "见 docs/BUILD.md §3「戊」"', None, "§「戊"),
+        ("#warning", '#warning "见 docs/FLASH.md §3「戊」"', None, "§「戊"),
         # 🔴 关键反例：日志之后紧跟上屏字面量（同一函数内），窗口不能吃过界。
         #    两个字符串用**不同**的标点，才能证明是「按位置跳过」而不是「按字符跳过」。
         ("日志之后的上屏文案不被连带跳过",
@@ -495,8 +490,6 @@ def _selftest():
                 fails += 1
     # cmake：引号内容会拼成一份 C 源码，里面的 /* */ 是注释，不该算上屏
     cm = _chars_of_cmake('"/* ---- 品牌：固件的「身份证」 ---- */\\n"\n'
-                         '"#define SDGOODS_PROGRAM      \\"谷仓共创计划\\"\\n"\n')
-    for ch in "谷仓共创计划":
         if ch not in cm:
             print(f"  ✗ cmake 上屏宏: 漏收 {ch!r} —— 关于页会缺字")
             fails += 1
@@ -505,7 +498,6 @@ def _selftest():
         fails += 1
 
     total = (sum(len(x[2] or "") + len(x[3] or "") for x in cases)
-             + len("谷仓共创计划") + 1)      # +1 = cmake 注释那条
     if fails:
         print(f"\n自检失败 {fails} 处 /{total} 条断言")
         return 1

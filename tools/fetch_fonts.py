@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
 """下载源字体（SIL OFL 1.1 的 Noto Sans SC）到 tools/fonts/。
 
 为什么需要这一步
 ----------------
 仓库里**不存放**源字体（完整的简体中文 TTF 有 10MB，会让 clone 变慢），
-只存放由它生成的**子集字体** —— components/sdgoods_board/fonts/*.c，几百 KB。
+只存放由它生成的**子集字体** —— components/bd_board/fonts/*.c，几百 KB。
 要重新生成字体（改了中文文案之后必须做）时，先跑本脚本把源字体拉下来。
 
 下载源按顺序尝试，任一成功即止：

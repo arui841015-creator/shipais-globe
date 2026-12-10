@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """把「写 flash 期间静默触摸」这套修复同步到各个派生工程。
 
-🔴 为什么不能整份覆盖：15 个派生工程的 `sdgoods_input.c` 实际有 **7 个不同版本**
+🔴 为什么不能整份覆盖：15 个派生工程的 `bd_input.c` 实际有 **7 个不同版本**
    （滚动阈值 / 幻触滤除 / 读失败保持 / 轮询任务+总线锁 各自改过）。整份覆盖会
    凭空抹掉那些改动 —— 而且编译能过，静默丢功能，是最坏的一类错。
 
 🔴🔴 为什么必须**先备份**：这些工程并不都在版本控制里。实测 `2026-09-11-16-40-47`
    根目录虽然是个 git 仓库，但**一个文件都没跟踪**（`2046/`、`HELLOAPP/` 全是 `??`）；
-   而 BOOGOO 的 `sdgoods_input.c` 有未提交改动 —— 一次 `git checkout --` 就把它冲掉了，
+   而 BOOGOO 的 `bd_input.c` 有未提交改动 —— 一次 `git checkout --` 就把它冲掉了，
    git 对象库里也没有副本（悬空提交里没这个文件、`tmutil` 无本地快照）。
    所以本脚本每改一个文件先把原件存到 `--backup-dir`（默认 /tmp/sdg-touch-sync/<时间戳>），
    并写 `manifest.tsv`（工程 / 文件 / 原 md5），可 `--restore` 整批还原。
@@ -21,7 +21,7 @@
 
 判据（每个工程都必须过，否则一条都不写）：
     ① 每处锚点在目标文件里出现**恰好一次** —— 0 次 = 版本不认识，2 次 = 锚点不唯一
-    ② 目标文件里原本没有 `sdgoods_touch_flash_window` —— 有就跳过（幂等）
+    ② 目标文件里原本没有 `bd_touch_flash_window` —— 有就跳过（幂等）
     ③ 目标定义了 TAG 时复用它的 TAG，不重复定义
     ④ 应用后自检：TAG 只定义一次、CST816_ADDR 只定义一次、
        静默判断出现在第一次 `cst816_read(CST816_REG_DATA)` **之前**
@@ -39,11 +39,11 @@ DEFAULT_BACKUP = "/tmp/sdg-touch-sync"
 DERIVED = [
     "2046", "AUDIOPOD", "BADGE", "BOOGOO", "CALC", "DRAGONRADAR", "GLOSS",
     "HELLOAPP", "MARAGOTCHI4U", "MEETSPET", "PIXMON", "PUMPKIN3D",
-    "SDGOODS-ESP32S3-gitee", "SDGOODS-PLANE", "TAMAP1",
+    "BD-ESP32S3-gitee", "BD-PLANE", "TAMAP1",
 ]
 
-REL_H = "components/sdgoods_board/include/sdgoods_input.h"
-REL_C = "components/sdgoods_board/src/sdgoods_input.c"
+REL_H = "components/bd_board/include/bd_input.h"
+REL_C = "components/bd_board/src/bd_input.c"
 
 TAG_LINE = '#define TAG                 "touch"\n'
 TRON_ANCHOR = "#define CST816_TRON_MS"
@@ -83,8 +83,8 @@ def extract_blocks():
     i = src.index("/* 单次读 I2C 的超时。")
     j = src.index("\nstatic lv_indev_drv_t s_indev_drv;", i)
     block = src[i:j].rstrip("\n") + "\n"
-    for must in ("#define CST816_RD_TIMEOUT_MS", "SDGOODS_TOUCH_FLASH_GRACE_MS",
-                 "void sdgoods_touch_flash_window(int ms)", "_end(void)"):
+    for must in ("#define CST816_RD_TIMEOUT_MS", "BD_TOUCH_FLASH_GRACE_MS",
+                 "void bd_touch_flash_window(int ms)", "_end(void)"):
         if must not in block:
             raise AssertionError("抽取的 block 不完整，缺 %r" % must)
 
@@ -108,7 +108,7 @@ def extract_blocks():
 
 def patch_header(path, *, apply):
     src = read(path)
-    if "sdgoods_touch_flash_window" in src:
+    if "bd_touch_flash_window" in src:
         raise Skip("头文件已含声明")
     fixed = read(os.path.join(SRC_ROOT, REL_H))
     i = fixed.index("\n/* ============================ ⚠️ 写 flash 前必调")
@@ -150,9 +150,9 @@ def _common_head(s, block):
 
 
 # 读被拆成 touch_hw_read() 的变体专用守卫：必须落在 touch_hw_read 里 ——
-# `sdgoods_touch_poll_now()` 直接调它，守卫若在外层 touchpad_read，轮询型 app 完全绕过。
+# `bd_touch_poll_now()` 直接调它，守卫若在外层 touchpad_read，轮询型 app 完全绕过。
 GUARD_POLLNOW = """    /* 🔴🔴 静默判断必须在**第一次 I2C 事务之前** —— 整个防护的落点。
-     * ⚠️ 本工程把读拆成了 touch_hw_read()（LVGL 回调和 `sdgoods_touch_poll_now()` 共用），
+     * ⚠️ 本工程把读拆成了 touch_hw_read()（LVGL 回调和 `bd_touch_poll_now()` 共用），
      *    所以守卫必须放在**这一层**：放在外层 touchpad_read 的话，轮询型 app 一起绕过窗口。 */
     if (touch_quiet_busy()) {
         if (s_quiet_release) {
@@ -182,7 +182,7 @@ GUARD_POLLNOW = """    /* 🔴🔴 静默判断必须在**第一次 I2C 事务�
 
 def patch_source_pollnow(path, block, slow, *, apply):
     s = read(path)
-    if "sdgoods_touch_flash_window" in s:
+    if "bd_touch_flash_window" in s:
         raise Skip("源文件已含实现")
     s = _common_head(s, block)
 
@@ -214,10 +214,10 @@ def patch_source_pollnow(path, block, slow, *, apply):
 
 def patch_source(path, block, guard, slow, *, apply):
     s = read(path)
-    if "sdgoods_touch_flash_window" in s:
+    if "bd_touch_flash_window" in s:
         raise Skip("源文件已含实现")
     # 🔴 读被拆成 touch_hw_read()（LVGL 回调 + 轮询型 app 共用）的工程走专用变体：
-    #    真正的 I2C 事务在 touch_hw_read 里，而 sdgoods_touch_poll_now() 直接调它。
+    #    真正的 I2C 事务在 touch_hw_read 里，而 bd_touch_poll_now() 直接调它。
     #    守卫若插在外层 touchpad_read，轮询路径完全没有防护 —— 编译能过、功能静默缺失。
     if "touch_hw_read" in s:
         return patch_source_pollnow(path, block, slow, apply=apply)

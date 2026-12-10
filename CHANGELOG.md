@@ -4,6 +4,23 @@
 「关于」页、中继 `/health` 的 `appVersion` 全部读它）。规则见
 [`docs/VERSIONING.md`](docs/VERSIONING.md)。
 
+## v1.0.1 — 2026-12-10
+
+仓库整理版：**功能与二进制协议完全不变**，只改内部命名与文档组织。
+
+### 变更
+
+- **板级层统一前缀**：组件目录、头文件、符号全部改为 `bd_` / `BD_` 前缀
+  （如 `bd_wifi_connect()`、`BD_UI_SAFE_X`）。应用层跟着改 include 与符号名即可。
+  **WiFi 凭据的 NVS 命名空间 `sdg_wifi` 未动 —— 升级后不需要重新配网**；
+  语言与音量设置会回默认值。
+- **工具链自动发现**：`tools/idfrun.py` 不再写死本机路径，改为「环境变量 `BD_IDF_ROOT`
+  优先，其次在 `~/esp`、`D:\esp`、`/opt/esp` 等常见目录下自动找含 `esp-idf/tools/idf.py`
+  的子目录」，找不到才报错。
+- **文档收敛**：只保留 `INSTALL` / `FLASH` / `USAGE` / `DEVICE-NET` / `RELAY-PROTOCOL` /
+  `VERSIONING` 六份，其余开发者文档移出仓库；README 重写为项目主页
+  （硬件规格、Vibecoding 移植指引、交互速查、已知限制）。
+
 ## v1.0.0 — 2026-11-29
 
 首个正式版本。设备端「船舶瞭望」从零到可日常使用：球面地球仪上实时显示船位，

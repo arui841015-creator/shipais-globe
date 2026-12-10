@@ -3,22 +3,22 @@
 这份文档对应 2026-11-26 这一版固件（真机上第一次「联网看到船」，并把配网、
 拉数、叠加、拖动、点船全部在局域网里验完）。
 
-## 1. 配网（移植自 VibecodingPet 派生工程）
+## 1. 配网
 
-平台层与界面层**整段复用**了 `L:\AI\Workbuddybox\gucangpaishengAPPxiaozhi`
-（同一块 SDGOODS 圆屏硬件）的配网实现，只改了「关页回哪里」一处：
+配网能力全部落在板级层，界面层只调用接口（`bd_wifi.h`），自己不碰 `esp_wifi` 与 NVS。
+同一套实现在另一块圆屏工程上已经跑稳，这里只改了「关页回哪里」一处：
 
 | 文件 | 来源 | 改动 |
 |---|---|---|
-| `components/sdgoods_board/include/sdgoods_wifi.h` | 派生工程 | 原样复制（scan/connect/autoconnect/forget/state 等接口） |
-| `components/sdgoods_board/src/sdgoods_wifi.c` | 派生工程 | 原样复制（事件回调、退避重连、NVS 记忆、8.5dBm 限功率、射频按需点火） |
+| `components/bd_board/include/bd_wifi.h` | 派生工程 | 原样复制（scan/connect/autoconnect/forget/state 等接口） |
+| `components/bd_board/src/bd_wifi.c` | 派生工程 | 原样复制（事件回调、退避重连、NVS 记忆、8.5dBm 限功率、射频按需点火） |
 | `main/apps/ui_wifi_page.c/.h` | 派生工程 | 只把 `ui_nav_back()` 换成 `ui_shipais_start()` |
 
 界面上：**点底部状态胶囊**进入配网页 → 列表（信号柱 / 锁）→ 密码页（字母 / 大号数字 / 符号三套键盘）→ 状态页（连接中 / 已连接显示 IP / 失败给原因码人话）。
 已连接时列表页顶部显示绿字 `Connected 192.168.1.57`。
 
 为什么不在 `main` 里自己写一套：这些坑已经在派生工程里踩完了，且**平台层的
-`sdgoods_wifi.h` 本来就承诺了这个边界**（界面不认识 `esp_wifi`，也不碰 NVS）。
+`bd_wifi.h` 本来就承诺了这个边界**（界面不认识 `esp_wifi`，也不碰 NVS）。
 复用后本工程零射频代码。
 
 字体依赖：数字键盘用 `lv_font_montserrat_24/28`，已在 `sdkconfig` 打开；
@@ -26,17 +26,17 @@
 
 ### 1.1 开机自动回连：三个必须记住的坑
 
-参考工程是在 `main.c` 里紧跟 `sdgoods_wifi_init()` 调 `sdgoods_wifi_autoconnect()`。
+参考工程是在 `main.c` 里紧跟 `bd_wifi_init()` 调 `bd_wifi_autoconnect()`。
 本工程一开始照抄，结果**每次开机都连不上**（凭据明明是对的）。真机日志：
 
 ```
-I (1293) sdgoods_wifi: saved network: 'CU_JNS2R18 2.4G'
-I (1333) sdgoods_wifi: radio up                 ← init 里有凭据就点火
-I (4293) sdgoods_wifi: connecting to '... (secured)
-W (5313) sdgoods_wifi: connect failed: auth/handshake (reason=2)   ← 第一次必失败
-W (5313) sdgoods_wifi: will retry '...' in 60 s (slow re-arm, radio parks)
-I (10963) sdgoods_wifi: radio up                ← 第二次（connect 自己点火）
-I (11043) sdgoods_wifi: sta associated, waiting for ip               ← 70ms 就关联上了
+I (1293) bd_wifi: saved network: 'CU_JNS2R18 2.4G'
+I (1333) bd_wifi: radio up                 ← init 里有凭据就点火
+I (4293) bd_wifi: connecting to '... (secured)
+W (5313) bd_wifi: connect failed: auth/handshake (reason=2)   ← 第一次必失败
+W (5313) bd_wifi: will retry '...' in 60 s (slow re-arm, radio parks)
+I (10963) bd_wifi: radio up                ← 第二次（connect 自己点火）
+I (11043) bd_wifi: sta associated, waiting for ip               ← 70ms 就关联上了
 ```
 
 结论与做法（都在 `main/apps/ui_shipais.c` 的 `wifi_autoconnect_tick()` 里）：
@@ -44,8 +44,8 @@ I (11043) sdgoods_wifi: sta associated, waiting for ip               ← 70ms �
 1. **不要**在 `main.c` 里回连。射频在 init 里 `esp_wifi_start()` 之后**隔几秒**
    再 `esp_wifi_connect()`，第一次关联必以 `reason=2 (AUTH_EXPIRE)` 失败，而平台把
    2 归类为「凭据/握手错」⇒ 直接判 FAILED 并进 60 秒慢通道（中间还熄火省电）。
-2. 应用启动时先 `sdgoods_wifi_radio_hold(false)` 把 init 点的火关掉，让
-   `sdgoods_wifi_autoconnect()` 里的 `connect()` **自己紧邻着点火** —— 这条路径
+2. 应用启动时先 `bd_wifi_radio_hold(false)` 把 init 点的火关掉，让
+   `bd_wifi_autoconnect()` 里的 `connect()` **自己紧邻着点火** —— 这条路径
    70 ms 内就能 associate。改完后开机 → 见到船：**约 10 秒**（此前 30 秒以上）。
 3. 保险起见再加一层「失败快重试」：FAILED 时每 3 s 重试一次，最多 8 次；
    次数用尽就交回平台慢通道（密码真错时不会 3 秒一次地空转射频）。
@@ -237,9 +237,9 @@ RELAY_SNAPSHOT=/path/to/ships.json        # 指定快照文件（默认 docs/pre
 
 ### 5.1 🔴 画布必须声明「有意交互」
 
-`sdgoods_app_shell_bind()` 会对整棵树做手势规范化（`sdgoods_tap_normalize`），
+`bd_app_shell_bind()` 会对整棵树做手势规范化（`bd_tap_normalize`），
 规则是「`lv_canvas` 一律当装饰物，清掉 CLICKABLE 让触摸穿透」。而本工程的地球
-**就是那块 canvas** —— 漏了 `sdgoods_tap_keep_interactive(s_canvas)` 的后果是：
+**就是那块 canvas** —— 漏了 `bd_tap_keep_interactive(s_canvas)` 的后果是：
 
 - 真机上手怎么划球都不动；
 - 连合成手势也收不到（日志只有 `synth: 6 frames`，一次 `globe: render` 都没有）。
@@ -254,7 +254,7 @@ RELAY_SNAPSHOT=/path/to/ships.json        # 指定快照文件（默认 docs/pre
 
 ## 6. 无触摸调试：串口命令
 
-`main/apps/shipais_dbg.c` 覆盖了平台的弱符号 `sdgoods_console_ext_cmd`：
+`main/apps/shipais_dbg.c` 覆盖了平台的弱符号 `bd_console_ext_cmd`：
 
 | 字符 | 作用 |
 |---|---|
@@ -275,7 +275,7 @@ RELAY_SNAPSHOT=/path/to/ships.json        # 指定快照文件（默认 docs/pre
 
 ⚠️ 两个必须知道的约束：
 
-1. **覆盖弱符号 = 平台命令表整个消失**。`sdgoods_console.c` 里的 `1`..`9` 合成手势、
+1. **覆盖弱符号 = 平台命令表整个消失**。`bd_console.c` 里的 `1`..`9` 合成手势、
    `P`（模拟电源键）、`p`（深睡）、`C/D/B`（控制中心分页）都在那张弱符号表里，
    一旦被应用覆盖就全部不可用 —— 需要用哪个就自己补一个。`R`（重启）、`s`（截屏）、
    `?`（能力查询）在平台的分发层，不受影响。

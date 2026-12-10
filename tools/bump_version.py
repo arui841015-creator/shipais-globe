@@ -10,7 +10,7 @@
 把规则固化成代码并自带用例，比"记得住"可靠。
 
 真相源：**工程根 `version.txt`**。它被
-`components/sdgoods_launcher/tools/gen_app_info.py` **透传**为 `SDGOODS_APP_VERSION`，
+`components/bd_launcher/tools/gen_app_info.py` **透传**为 `BD_APP_VERSION`，
 CMake 的 `project(... VERSION)` 也读同一文件 ⇒ 二进制里的 `esp_app_desc.version`
 与关于页显示的版本**同源、恒等**（历史上曾经差 1，已修）。所以**只改这一处**。
 

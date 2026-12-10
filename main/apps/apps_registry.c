@@ -1,15 +1,9 @@
 /*
- * 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程
  * 应用层示例
- * https://github.com/SDGOODS/SDGOODS-ESP32S3
  *
- * Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
- * 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
- *   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
  * SPDX-License-Identifier: Apache-2.0
  *
- * 本文件属于应用层，以 Apache-2.0 发布：可自由商用、可闭源分发，
- * 只需保留本声明并携带 NOTICE 文件。详见 LICENSING.md。
+ * 以 Apache-2.0 发布：可自由商用、可闭源分发，需携带 LICENSE 与 NOTICE。
  */
 
 
@@ -26,14 +20,14 @@
  *   3. main/CMakeLists.txt：往 SRCS 里加一行 "apps/ui_另一个.c"
  *   ⚠️ 本工程已按「最小体积」裁剪、**没有中文字库**（cn_font_14/16 已删除，图标字体的
  *      .fallback 已置 NULL）：界面文案请只用 ASCII。要用中文，得先恢复中文字库 +
- *      .fallback，或者直接用 `tools/new_app_project.py <名> --no-trim` 重新派生。
+ *      .fallback，或者直接用 `main/apps/app_template.c` 重新派生。
  */
 
 #include "apps_registry.h"
 
 #include <stddef.h>
 
-#include "sdgoods_board.h"   /* 平台层：sdgoods_apps_set_poll / sdgoods_ui_set_nav */
+#include "bd_board.h"   /* 平台层：bd_apps_set_poll / bd_ui_set_nav */
 #include "ui_shipais.h"      /* 本工程唯一应用 */
 
 /* ===========================================================================
@@ -47,13 +41,13 @@
  *   .icon     像素图标键（保留作元数据）
  *   .show     进入应用 / .poll 每帧推进（可为 NULL）
  * =========================================================================== */
-static const sdgoods_app_t s_apps[] = {
+static const bd_app_t s_apps[] = {
     { .label_zh = "我的应用", .label_en = "My App", .icon = "app",
       .show = ui_shipais_start, .poll = ui_shipais_poll },
 };
 
-const sdgoods_app_t *const g_sdgoods_app   = s_apps;
-const int                  g_sdgoods_app_count = (int)(sizeof(s_apps) / sizeof(s_apps[0]));
+const bd_app_t *const g_bd_app   = s_apps;
+const int                  g_bd_app_count = (int)(sizeof(s_apps) / sizeof(s_apps[0]));
 
 /* ---------------------------------------------------------------------------
  * 应用轮询汇总
@@ -65,7 +59,7 @@ const int                  g_sdgoods_app_count = (int)(sizeof(s_apps) / sizeof(s
  * ------------------------------------------------------------------------- */
 static void apps_poll(void)
 {
-    for (int i = 0; i < g_sdgoods_app_count; i++) {
+    for (int i = 0; i < g_bd_app_count; i++) {
         if (s_apps[i].poll) {
             s_apps[i].poll();
         }
@@ -96,12 +90,12 @@ static void apps_show(void)
 
 void apps_register(void)
 {
-    sdgoods_apps_set_poll(apps_poll);
+    bd_apps_set_poll(apps_poll);
 
-    static const sdgoods_nav_t nav = {
+    static const bd_nav_t nav = {
         .home_create_show = home_create_show,
         .home_show        = home_show,
         .apps_show        = apps_show,
     };
-    sdgoods_ui_set_nav(&nav);
+    bd_ui_set_nav(&nav);
 }

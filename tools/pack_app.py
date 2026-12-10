@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
 """pack_app —— 校验并导出「不带地址」的应用包
 
 **平台约定：交付给平台的应用包 = 纯应用镜像（app），不携带烧录地址。**
-地址由设备上的分区表决定（见 docs/BUILD.md 第 4 节），包本身只回答"装的是什么"。
+地址由设备上的分区表决定（见 docs/FLASH.md 第 4 节），包本身只回答"装的是什么"。
 同一份 app.bin 因此能落到任何位置：旧设备写 `0x10000`，装了启动器的设备写某个空槽。
 
 用法：
 
-    python3 tools/pack_app.py                    # build/ → dist/SDGOODS_EBADGE_app.bin
+    python3 tools/pack_app.py                    # build/ → dist/BD_EBADGE_app.bin
     python3 tools/pack_app.py -b build_pub       # 指定构建目录
     python3 tools/pack_app.py -i some.bin        # 直接校验/导出某个文件
     python3 tools/pack_app.py --json             # 结构化输出（给 AI 助手、CI 用）
@@ -32,7 +27,7 @@
 | 3 | `0x20` == `0xABCD5432` | app 描述结构 `esp_app_desc_t`，只有应用镜像才有 |
 | 4 | `0x0C` chip_id == `0x0009` | ESP32-S3（防止把别的芯片的固件传上来） |
 | 5 | 体积 ≤ 多应用单槽**保守线**（默认 2.9 MB） | 超了**不影响上架**；能否装进多应用槽**取决于目标设备剩余空间**（2.0 自建槽），不保证 |
-| 6 | 应用身份不是模板默认名（`SDGOODS_EBADGE` 等） | 否则 app_id 撞车、数据目录互串（急着跳过加 `--allow-template-name`，第三方不该用） |
+| 6 | 应用身份不是模板默认名（`BD_EBADGE` 等） | 否则 app_id 撞车、数据目录互串（急着跳过加 `--allow-template-name`，第三方不该用） |
 
 退出码：`0` 通过；`1` 校验失败；`2` 用法/文件错误。
 """
@@ -68,7 +63,7 @@ OFF_ENTRY_ADDR = 0x04                                   # esp_image_header_t.ent
 PT_OFFSET = 0x8000                                      # 分区表固定烧录地址
 APP_DESC_OFFSET = 0x20                                  # sizeof(image_header)+sizeof(segment_header)
 # project_name 相对 esp_app_desc_t 起点的偏移 48(0x30) ⇒ 绝对 0x50（实测核对过：
-# SDGOODS_EBADGE.bin @0x50 = "SDGOODS_EBADGE"，HELLO_3.bin @0x50 = "HELLO_3"）。
+# BD_EBADGE.bin @0x50 = "BD_EBADGE"，HELLO_3.bin @0x50 = "HELLO_3"）。
 OFF_PROJECT_NAME = 48
 # 多应用模式下一个应用槽能装多少 —— **只决定「能装哪个模式」，不拦提交**。
 #
@@ -99,9 +94,9 @@ DEFAULT_SLOT_BYTES = int(2.9 * 1024 * 1024)
 # 旧 tools/new_app.py 只生成源码、**不会**提醒改工程名；new_app_project.py 已自动改名。
 # 手动复制文件创建应用时仍可能漏改工程名 —— 漏改是默认结果。
 TEMPLATE_DEFAULT_NAMES = {
-    "SDGOODS_EBADGE",      # SDGOODS-ESP32S3 基础工程的默认值
-    "SDGOODS_HELLO",       # SDGOODS-HELLO 示例工程的默认值
-    "SDGOODS_LAUNCHER",    # 启动器（第三方 app 绝不该叫这个：会让平台误判成多应用宿主）
+    "BD_EBADGE",      # BD-ESP32S3 基础工程的默认值
+    "BD_HELLO",       # BD-HELLO 示例工程的默认值
+    "BD_LAUNCHER",    # 启动器（第三方 app 绝不该叫这个：会让平台误判成多应用宿主）
 }
 
 _SIZE_HEAD = max(PT_OFFSET + 2, APP_DESC_OFFSET + 256)
@@ -126,7 +121,7 @@ def _project_name():
             return m.group(1)
     except Exception:
         pass
-    return "SDGOODS_EBADGE"
+    return "BD_EBADGE"
 
 
 def _default_input(build_dir=None):
@@ -316,7 +311,7 @@ def verify_app_bin(path, max_bytes=DEFAULT_SLOT_BYTES, allow_template_name=False
 
 # --------------------------------------------------------------------------- app_meta
 def load_app_meta():
-    """读工程根的 app_meta.json（`tools/new_app_project.py` 派生工程时会生成）。没有则返回 None。"""
+    """读工程根的 app_meta.json（`main/apps/app_template.c` 派生工程时会生成）。没有则返回 None。"""
     p = os.path.join(REPO, "app_meta.json")
     if not os.path.exists(p):
         return None

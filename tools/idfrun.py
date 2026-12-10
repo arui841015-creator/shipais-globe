@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
 """在**隔离的** ESP-IDF 环境里运行 idf.py —— 不污染系统 PATH、不碰 ~/.espressif。
 
 为什么需要这个包装器（三个已知的坑，逐个封掉）：
 
 1. **工程隔离**：ESP-IDF 源码与工具链全部装在工程之外的一个专属目录里
-   （默认 `L:\\AI\\Workbuddybox\\_toolchains\\sdgoods-esp32s3`），
+   （默认 `L:\\AI\\Workbuddybox\\_toolchains\\bd-esp32s3`），
    并通过 `IDF_TOOLS_PATH` 把工具链、Python 虚拟环境都锁在那里。
    机器上别的 ESP 工程、别的语言工程都不会受影响。
 
@@ -34,15 +29,46 @@
     python tools/idfrun.py -B build_shipais -p COM5 flash
     python tools/idfrun.py --version
 
-换一套工具链位置时设环境变量 `SDGOODS_IDF_ROOT` 即可，不用改代码。
+换一套工具链位置时设环境变量 `BD_IDF_ROOT` 即可，不用改代码。
 """
 
 import os
 import subprocess
 import sys
 
-# 隔离工具链的默认根目录（可用 SDGOODS_IDF_ROOT 覆盖）
-DEFAULT_IDF_ROOT = r"L:\AI\Workbuddybox\_toolchains\sdgoods-esp32s3"
+# 工具链根目录：环境变量优先，其次在常见目录下自动发现（含 esp-idf/tools/idf.py 的那个子目录）
+_SEARCH_BASES = (
+    os.environ.get("IDF_ROOT_BASE") or "",
+    r"L:\AI\Workbuddybox\_toolchains",
+    os.path.expanduser("~/esp"),
+    os.path.expanduser("~/.esp"),
+    "D:/esp",
+    "C:/esp",
+    "/opt/esp",
+    "/usr/local/esp",
+)
+
+
+def _discover_root():
+    for key in ("BD_IDF_ROOT", "IDF_ROOT"):
+        v = os.environ.get(key)
+        if v and os.path.isfile(os.path.join(v, "esp-idf", "tools", "idf.py")):
+            return v
+    for base in _SEARCH_BASES:
+        if not base or not os.path.isdir(base):
+            continue
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for name in names:
+            cand = os.path.join(base, name)
+            if os.path.isfile(os.path.join(cand, "esp-idf", "tools", "idf.py")):
+                return cand
+    return ""
+
+
+DEFAULT_IDF_ROOT = _discover_root()
 
 # 这三个沙箱变量已知会打断 idf.py 的目录创建；CODEBUDDY_SESSION_ID 要保留
 _SANDBOX_VARS_TO_DROP = (
@@ -58,14 +84,19 @@ def _die(msg):
 
 
 def main(argv):
-    root = os.environ.get("SDGOODS_IDF_ROOT", DEFAULT_IDF_ROOT)
+    root = _discover_root()
+    if not root:
+        return _die(
+            "找不到 ESP-IDF。请设环境变量 BD_IDF_ROOT 指向工具链根目录"
+            "（该目录下应有 esp-idf/ 与 .espressif/），详见 docs/INSTALL.md 第 3 节。"
+        )
     idf_path = os.path.join(root, "esp-idf")
     tools_path = os.path.join(root, ".espressif")
 
     idf_py = os.path.join(idf_path, "tools", "idf.py")
     idf_tools = os.path.join(idf_path, "tools", "idf_tools.py")
     if not os.path.isfile(idf_py):
-        return _die("找不到 ESP-IDF：%s（用 SDGOODS_IDF_ROOT 指定工具链根目录）" % idf_path)
+        return _die("找不到 ESP-IDF：%s（用 BD_IDF_ROOT 指定工具链根目录）" % idf_path)
 
     env = os.environ.copy()
     env["IDF_PATH"] = idf_path

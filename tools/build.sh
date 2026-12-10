@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# 谷仓次元屏 · 一键构建 / 烧录 / 监视（封装环境坑）
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
+# 圆屏开发板 · 一键构建 / 烧录 / 监视（封装环境坑）
 #
 # 解决的问题：
 #   idf.py 调 os.mkdir 会被 sitecustomize 的 shim 拦截，在建 build_xxx/log 时崩 EEXIST；

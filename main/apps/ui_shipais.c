@@ -1,15 +1,9 @@
 /*
- * 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程
  * 应用层示例
- * https://github.com/SDGOODS/SDGOODS-ESP32S3
  *
- * Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
- * 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
- *   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
  * SPDX-License-Identifier: Apache-2.0
  *
- * 本文件属于应用层，以 Apache-2.0 发布：可自由商用、可闭源分发，
- * 只需保留本声明并携带 NOTICE 文件。详见 LICENSING.md。
+ * 以 Apache-2.0 发布：可自由商用、可闭源分发，需携带 LICENSE 与 NOTICE。
  */
 
 /*
@@ -41,12 +35,12 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
-#include "sdgoods_board.h"   /* 平台层全部能力：屏 / 触摸 / 音频 / 框架 / 栅格常量 */
+#include "bd_board.h"   /* 平台层全部能力：屏 / 触摸 / 音频 / 框架 / 栅格常量 */
 
 #include "shipais_globe.h"
 #include "shipais_net.h"
-#include "sdgoods_tap.h"      /* sdgoods_tap_bind：点按位移守卫（拖动转球时不会误触发） */
-#include "sdgoods_lvgl.h"     /* sdgoods_lvgl_post：定时器任务里碰 LVGL 必须投回主线程 */
+#include "bd_tap.h"      /* bd_tap_bind：点按位移守卫（拖动转球时不会误触发） */
+#include "bd_lvgl.h"     /* bd_lvgl_post：定时器任务里碰 LVGL 必须投回主线程 */
 #include "ui_wifi_page.h"     /* 配网页（移植自 VibecodingPet 派生工程） */
 
 LV_FONT_DECLARE(si_yuan_black_icon_16);
@@ -71,8 +65,8 @@ static const float SPAN_LEVELS[] = { 180.0f, 50.0f, 28.0f, 16.0f, 9.0f };
 static lv_obj_t *s_scr;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_status;
-static sdgoods_tap_ctx_t s_status_ctx;
-static sdgoods_tap_ctx_t s_pop_ctx;
+static bd_tap_ctx_t s_status_ctx;
+static bd_tap_ctx_t s_pop_ctx;
 static uint8_t s_shown_wifi;        /* 上次画状态栏时的 wifi 状态，变了才重设文字 */
 
 /* ---- 船位与浮窗 ---- */
@@ -120,11 +114,11 @@ static void render_status(void)
     /* 纯 ASCII：本工程裁剪掉了中文字库，写中文/度数符号都会变方框。
      * ⚠️ 顺序要紧：先设字体，再 set_text，最后把宽度重置为「随内容」——
      *    反过来会让 LVGL 按旧字体算出的宽度把新文字裁掉（实测 "50" 只剩一横）。 */
-    const sdgoods_wifi_state_t st = sdgoods_wifi_state();
+    const bd_wifi_state_t st = bd_wifi_state();
     s_shown_wifi = (uint8_t)st;
     s_shown_online = shipais_net_online();
     char buf[40];
-    if (st == SDGOODS_WIFI_ST_CONNECTED) {
+    if (st == BD_WIFI_ST_CONNECTED) {
         if (shipais_net_online()) {
             const int n = shipais_globe_marker_count();
             const int cov = shipais_net_coverage();
@@ -142,7 +136,7 @@ static void render_status(void)
         } else {
             snprintf(buf, sizeof(buf), "NO RELAY");
         }
-    } else if (st == SDGOODS_WIFI_ST_CONNECTING) {
+    } else if (st == BD_WIFI_ST_CONNECTING) {
         snprintf(buf, sizeof(buf), "WIFI CONNECTING");
     } else {
         snprintf(buf, sizeof(buf), "TOUCH FOR WIFI");
@@ -151,7 +145,7 @@ static void render_status(void)
     lv_obj_set_style_text_font(s_status, &si_yuan_black_icon_16, 0);
     lv_obj_set_width(s_status, LV_SIZE_CONTENT);
     lv_obj_set_style_text_color(s_status,
-        (st == SDGOODS_WIFI_ST_CONNECTED) ? lv_color_make(0x8F, 0xD1, 0x8F)
+        (st == BD_WIFI_ST_CONNECTED) ? lv_color_make(0x8F, 0xD1, 0x8F)
                                           : lv_color_make(0xC8, 0xB0, 0x86), 0);
 }
 
@@ -356,7 +350,7 @@ static void popup_show(int idx)
         lv_obj_clear_flag(s_pop_lbl[i], LV_OBJ_FLAG_CLICKABLE);
     }
     popup_render();
-    sdgoods_tap_bind(s_pop, &s_pop_ctx, on_popup_tap, NULL);
+    bd_tap_bind(s_pop, &s_pop_ctx, on_popup_tap, NULL);
 }
 
 static void popup_close(void)
@@ -444,7 +438,7 @@ void ui_shipais_zoom_to(int level)
  * 代价是点船多了 300ms 延迟 —— 换来的是「双击放大」不会误选一条船。
  *
  * ⚠️ 定时器回调跑在 esp_timer 任务里，碰 LVGL 必须投回 LVGL 线程
- *    （sdgoods_lvgl_post），否则 lv_obj_del / lv_canvas 刷新会与主循环并发。
+ *    （bd_lvgl_post），否则 lv_obj_del / lv_canvas 刷新会与主循环并发。
  * ------------------------------------------------------------------------- */
 #define TAP_WINDOW_US (300 * 1000)
 
@@ -489,7 +483,7 @@ static void tap_flush_async(void *p)
 static void tap_flush_cb(void *p)
 {
     (void)p;
-    if (!sdgoods_lvgl_post(tap_flush_async, NULL)) {
+    if (!bd_lvgl_post(tap_flush_async, NULL)) {
         ESP_LOGW(TAG, "tap flush: lvgl post failed");
     }
 }
@@ -560,7 +554,7 @@ static void on_globe_event(lv_event_t *e)
     }
 
     if (code == LV_EVENT_RELEASED) {
-        const bool tap = (s_touching && s_drag_dist < SDGOODS_TAP_SLOP);
+        const bool tap = (s_touching && s_drag_dist < BD_TAP_SLOP);
         s_touching = false;
         if (tap) {
             lv_indev_t *indev = lv_indev_get_act();
@@ -587,7 +581,7 @@ static void on_globe_event(lv_event_t *e)
 
 /* ---------------------------------------------------------------------------
  * 退出清理
- *   sdgoods_app_shell 在「已经切到目标屏之后」才回调这里，所以可放心清理：
+ *   bd_app_shell 在「已经切到目标屏之后」才回调这里，所以可放心清理：
  *   把 s_scr 置 NULL 即可（屏幕对象交给 LVGL 回收）。
  * ------------------------------------------------------------------------- */
 /* ⚠️ 名字别叫 on_exit —— libc 里有同名函数，会报 conflicting types */
@@ -601,7 +595,7 @@ static void on_menu_exit(void)
 }
 
 /* ---------------------------------------------------------------------------
- * 电源键短按钩子（注册给平台层 sdgoods_set_power_short_handler）
+ * 电源键短按钩子（注册给平台层 bd_set_power_short_handler）
  *
  * 平台默认动作是「熄屏 + 深度睡眠」。配网页底部那句 "按电源键返回" 要真的成立，
  * 就必须在这里消费掉短按，做成一级一级返回：
@@ -628,10 +622,10 @@ bool ui_app_power_short_handler(void)
 /* ---------------------------------------------------------------------------
  * 开机自动回连（延迟发起 + 快重试）
  *
- * 为什么不能像参考工程那样在 main.c 里紧跟 sdgoods_wifi_init() 就 autoconnect：
+ * 为什么不能像参考工程那样在 main.c 里紧跟 bd_wifi_init() 就 autoconnect：
  *   真机实测（2026-11-26）每次开机都以 reason=2 (AUTH_EXPIRE) 失败。射频刚点火、
  *   STA 还没扫完信道就发 auth 帧，AP 不应答；而平台把 2 归类为「凭据/握手错」
- *   （sdgoods_wifi.c 的 reason_is_auth_fail），直接判 FAILED 并进入 ~30 秒的慢通道。
+ *   （bd_wifi.c 的 reason_is_auth_fail），直接判 FAILED 并进入 ~30 秒的慢通道。
  *   结果：凭据明明是对的，开机却要等半分钟才见到船。
  *   同一个 AP 在开机 6 秒后手动连是秒连的 —— 所以问题只是"太早"。
  *
@@ -657,23 +651,23 @@ static void wifi_autoconnect_tick(int64_t now)
             return;
         }
         s_wifi_autoconn_done = true;
-        if (sdgoods_wifi_state() != SDGOODS_WIFI_ST_CONNECTED &&
-            sdgoods_wifi_saved_ssid()[0]) {
-            const esp_err_t e = sdgoods_wifi_autoconnect();
+        if (bd_wifi_state() != BD_WIFI_ST_CONNECTED &&
+            bd_wifi_saved_ssid()[0]) {
+            const esp_err_t e = bd_wifi_autoconnect();
             s_wifi_retry_us = now;
             ESP_LOGI(TAG, "autoconnect -> %s", esp_err_to_name(e));
         }
         return;
     }
 
-    if (sdgoods_wifi_state() == SDGOODS_WIFI_ST_CONNECTED) {
+    if (bd_wifi_state() == BD_WIFI_ST_CONNECTED) {
         s_wifi_retry_n = 0;          /* 连上就清零，下次掉线还能再快重试 */
         return;
     }
-    if (sdgoods_wifi_state() != SDGOODS_WIFI_ST_FAILED) {
+    if (bd_wifi_state() != BD_WIFI_ST_FAILED) {
         return;                      /* 还在 CONNECTING：别插一脚 */
     }
-    if (s_wifi_retry_n >= WIFI_RETRY_MAX || !sdgoods_wifi_saved_ssid()[0]) {
+    if (s_wifi_retry_n >= WIFI_RETRY_MAX || !bd_wifi_saved_ssid()[0]) {
         return;                      /* 交回平台慢通道 */
     }
     if (now - s_wifi_retry_us < WIFI_RETRY_US) {
@@ -681,7 +675,7 @@ static void wifi_autoconnect_tick(int64_t now)
     }
     s_wifi_retry_us = now;
     s_wifi_retry_n++;
-    const esp_err_t e = sdgoods_wifi_autoconnect();
+    const esp_err_t e = bd_wifi_autoconnect();
     ESP_LOGW(TAG, "wifi retry %d/%d -> %s", s_wifi_retry_n, WIFI_RETRY_MAX,
              esp_err_to_name(e));
 }
@@ -700,13 +694,13 @@ void ui_shipais_start(void)
     shipais_net_start();
     shipais_net_request(s_view.lat0, s_view.lon0, s_view.span);
 
-    /* 把 sdgoods_wifi_init() 在开机时点着的那把火先关掉。
+    /* 把 bd_wifi_init() 在开机时点着的那把火先关掉。
      * 真机实测（2026-11-26，同一 AP 同一凭据）：
      *   · init 里 radio_up（t≈1.3s）→ 隔几秒再 connect  → 必以 reason=2 (AUTH_EXPIRE) 失败；
      *   · radio 关掉后由 connect() 自己 radio_up() 再紧邻着下发 connect → 70ms 内 associate。
-     * 所以这里主动熄火，让 wifi_autoconnect_tick() 到点后的 sdgoods_wifi_autoconnect()
+     * 所以这里主动熄火，让 wifi_autoconnect_tick() 到点后的 bd_wifi_autoconnect()
      * 走「从 0 点火」这条能一次成功的路径（顺带在开机头几秒省点电）。 */
-    (void)sdgoods_wifi_radio_hold(false);
+    (void)bd_wifi_radio_hold(false);
 
     if (!s_fb) {
         s_fb = heap_caps_malloc((size_t)SCR_W * SCR_H * 2, MALLOC_CAP_SPIRAM);
@@ -728,11 +722,11 @@ void ui_shipais_start(void)
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(s_canvas, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
-    /* 🔴 必须声明「有意交互」：平台的手势规范化（sdgoods_tap_normalize）把 lv_canvas
+    /* 🔴 必须声明「有意交互」：平台的手势规范化（bd_tap_normalize）把 lv_canvas
      * 一律当装饰物清掉 CLICKABLE 让触摸穿透 —— 这块画布恰恰是唯一的交互面
      * （拖动转球 / 点船弹卡片）。漏了这一行，真机上手怎么划都不动，
      * 且合成手势也收不到（日志里只有 "synth: 6 frames" 而没有一次 globe render）。 */
-    sdgoods_tap_keep_interactive(s_canvas);
+    bd_tap_keep_interactive(s_canvas);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_canvas, on_globe_event, LV_EVENT_RELEASED, NULL);
@@ -749,16 +743,16 @@ void ui_shipais_start(void)
     render_status();
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_MID, 0, -26);
     lv_obj_set_ext_click_area(s_status, 14);        /* 文字只有 16px 高，四周补热区 */
-    sdgoods_tap_keep_interactive(s_status);         /* 平台的装饰物穿透会清 CLICKABLE */
-    sdgoods_tap_bind(s_status, &s_status_ctx, on_status_tap, NULL);
+    bd_tap_keep_interactive(s_status);         /* 平台的装饰物穿透会清 CLICKABLE */
+    bd_tap_bind(s_status, &s_status_ctx, on_status_tap, NULL);
 
     lv_scr_load(s_scr);
 
     /* ★★★ 接入标准应用框架（两行，顺序别改）★★★
        bind 必须在 lv_scr_load 之后 —— 它要往当前屏上挂手势捕获层。 */
-    sdgoods_app_shell_bind(s_scr);                 /* 顶部下滑出控制中心（设置 / 关于 / 关机或退出） */
-    sdgoods_app_shell_set_exit_cb(on_menu_exit);        /* 退出时清理（切屏后才回调） */
-    sdgoods_set_power_short_handler(ui_app_power_short_handler);  /* 电源键「一级返回」 */
+    bd_app_shell_bind(s_scr);                 /* 顶部下滑出控制中心（设置 / 关于 / 关机或退出） */
+    bd_app_shell_set_exit_cb(on_menu_exit);        /* 退出时清理（切屏后才回调） */
+    bd_set_power_short_handler(ui_app_power_short_handler);  /* 电源键「一级返回」 */
 
     /* 首帧：全分辨率 */
     render_frame(1);
@@ -810,7 +804,7 @@ void ui_shipais_poll(void)
     }
 
     if (s_status &&
-        ((uint8_t)sdgoods_wifi_state() != s_shown_wifi ||
+        ((uint8_t)bd_wifi_state() != s_shown_wifi ||
          shipais_net_online() != online_before)) {
         render_status();         /* 连上/断开、船数变化时同步状态栏 */
     }

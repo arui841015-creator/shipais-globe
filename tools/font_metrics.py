@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
 """
 字体度量：离线核对「换了字体/加了文案之后，文字会不会溢出或变成方框」。
@@ -21,7 +16,6 @@ USB-Serial-JTAG 要约 33 秒，试错成本很高。**文本宽度可以直接�
 与 cmaps（码点 → glyph id），得到「码点 → 宽度(px)」表，然后逐字累加。
 
     python3 tools/font_metrics.py                    # 用内置的本项目关键文案表
-    python3 tools/font_metrics.py --strings "谷仓共创计划,按电源键返回"
     python3 tools/font_metrics.py --old <git-ref>    # 与某个历史版本的字体对比宽度
 
 ★ 圆屏的「可用宽度」不是常数
@@ -45,10 +39,10 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FONT_DIR = os.path.join(ROOT, "components", "sdgoods_board", "fonts")
+FONT_DIR = os.path.join(ROOT, "components", "bd_board", "fonts")
 # 重构前后字体所在路径不同，两处都试
-NEW_REL = "components/sdgoods_board/fonts"
-OLD_REL_CANDIDATES = ("components/sdgoods_board/fonts", "main")
+NEW_REL = "components/bd_board/fonts"
+OLD_REL_CANDIDATES = ("components/bd_board/fonts", "main")
 
 LCD_SIZE = 360          # 圆形屏直径（也是 LVGL 横竖向分辨率）
 BTN_SIZE = 76           # SDG_UI_BTN_SIZE：圆按钮直径
@@ -74,7 +68,7 @@ CASES = [
     ("主页按钮",   "Apps",           14, BTN_SIZE, None, None, None),
     ("主页按钮",   "关机",           14, BTN_SIZE, None, None, None),
     ("主页按钮",   "Power off",      14, BTN_SIZE, None, None, None),
-    ("主页页脚",   "谷仓SDGOODS",    14, 0, 296, None, None),
+    ("主页页脚",   "圆屏BD",    14, 0, 296, None, None),
     # ---------------- 启动台（ui_app_page.c）----------------
     ("启动台标题", "应用",           16, 0, 35, None, None),
     ("启动台标题", "Apps",           16, 0, 35, None, None),
@@ -99,10 +93,8 @@ CASES = [
     # ---------------- 关于页（ui_about.c，y 见 ABT_Y_*）----------------
     ("关于页",     "关于",                               14, 0, 44,  None, None),
     ("关于页",     "About",                              14, 0, 44,  None, None),
-    ("关于页",     "谷仓共创计划",                       14, 0, 72,  None, None),
-    ("关于页",     "谷仓 SDGOODS 开放平台",              14, 0, 100, None, None),
-    ("关于页",     "谷仓次元屏（谷仓电子徽章）",         16, 0, 130, None, None),
-    ("关于页",     "深圳希德创新网络有限公司 (SDGOODS)", 14, 0, 170, None, None),
+    ("关于页",     "圆屏开发板",         16, 0, 130, None, None),
+    ("关于页",     "深圳 (BD)", 14, 0, 170, None, None),
     # 联系信息已按产品口径从关于页移除（y=196 那行取消），下面的行整体上移
     ("关于页",     "固件版本 09160047",                  14, 0, 200, None, None),
     ("关于页",     "Firmware 09160047",                  14, 0, 200, None, None),
@@ -112,7 +104,7 @@ CASES = [
     ("关于页·许可", "Free for personal use · Commercial needs license", 14, 0, 232, None, 200),
     ("关于页",     "按电源键返回",                       14, 0, 296, None, None),
     ("关于页",     "Power key to go back",               14, 0, 296, None, None),
-    # ---------------- 应用外壳菜单（sdgoods_app_shell.c，直接用 cn_font_*）----
+    # ---------------- 应用外壳菜单（bd_app_shell.c，直接用 cn_font_*）----
     ("外壳菜单",   "菜单",           16, 0, 44, "cn_font_16", None),
     ("外壳菜单",   "Menu",           16, 0, 44, "cn_font_16", None),
     ("外壳菜单",   "音量: 100%",     14, 0, 82, "cn_font_14", None),

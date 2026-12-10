@@ -1,15 +1,9 @@
 /*
- * 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程
  * 应用层示例
- * https://github.com/SDGOODS/SDGOODS-ESP32S3
  *
- * Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
- * 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
- *   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
  * SPDX-License-Identifier: Apache-2.0
  *
- * 本文件属于应用层，以 Apache-2.0 发布：可自由商用、可闭源分发，
- * 只需保留本声明并携带 NOTICE 文件。详见 LICENSING.md。
+ * 以 Apache-2.0 发布：可自由商用、可闭源分发，需携带 LICENSE 与 NOTICE。
  */
 
 /*
@@ -22,7 +16,7 @@
  *   所以这里另起一页，ui_scan_page 保持原样给蓝牙用。
  *
  * 分工（重要，别把边界搞混）：
- *   · **射频与凭据**全在平台层 sdgoods_wifi.h：scan_ap / connect / state / forget…
+ *   · **射频与凭据**全在平台层 bd_wifi.h：scan_ap / connect / state / forget…
  *     本文件不认识 esp_wifi_*，也不直接读写 NVS；
  *   · **本文件只管界面**：画什么、点哪、什么时候把哪段文字换成哪段。
  *   这样换射频方案（例如以后改成 ESP-Hosted）时，这页一行都不用动。
@@ -40,10 +34,10 @@
 
 #include "esp_timer.h"
 #include "esp_log.h"
-#include "sdgoods_i18n.h"      /* SDG_T：界面文案中英切换 */
-#include "sdgoods_tap.h"       /* 点按位移守卫：滑列表时不会误触发某一项 */
-#include "sdgoods_swipe_back.h"
-#include "sdgoods_wifi.h"
+#include "bd_i18n.h"      /* SDG_T：界面文案中英切换 */
+#include "bd_tap.h"       /* 点按位移守卫：滑列表时不会误触发某一项 */
+#include "bd_swipe_back.h"
+#include "bd_wifi.h"
 #include "ui_shipais.h"   /* 关页时回到地球仪首屏 */
 
 LV_FONT_DECLARE(si_yuan_black_icon_14);
@@ -119,7 +113,7 @@ typedef enum {
  *
  * 为什么不让 LVGL 的 lv_keyboard 切到 NUMBER 模式了事：
  *   那套键盘是「12 列矩阵」，264 宽的键盘里单个数字键只有 ~20×40 px。手指接触面
- *   实测 63~79 px（见 sdgoods_swipe_up.c 的标定结论），数字键比指尖还窄 ⇒ 真机上
+ *   实测 63~79 px（见 bd_swipe_up.c 的标定结论），数字键比指尖还窄 ⇒ 真机上
  *   点「1#」进数字模式后基本打不准。所以数字与符号各做一套自绘键盘：
  *     数字：4 列（3 列数字 + 1 列功能），单键 60×38
  *     符号：6 列，单键 42×36
@@ -178,7 +172,7 @@ static padkey_t s_sym_keys[] = {
 static lv_obj_t *s_scr;
 static wifi_view_t s_view;
 
-static sdgoods_wifi_ap_t s_aps[AP_N];
+static bd_wifi_ap_t s_aps[AP_N];
 static volatile bool s_scan_done;
 static volatile int  s_scan_n;        /* 最近一次扫描结果；<0 = 扫描失败 */
 static TaskHandle_t  s_scan_task;
@@ -189,14 +183,14 @@ static int s_sel = -1;                /* 当前选中（下标进 s_aps） */
 /* 列表页 */
 static lv_obj_t *s_list_view;
 static lv_obj_t *s_status_lbl;
-static sdgoods_tap_ctx_t s_status_ctx;
+static bd_tap_ctx_t s_status_ctx;
 static lv_obj_t *s_list;
 static lv_obj_t *s_empty_lbl;
 static lv_obj_t *s_row[AP_N + 1];        /* slot 0 = 「重新扫描」，1..AP_N = AP */
 static lv_obj_t *s_row_name[AP_N + 1];
 static lv_obj_t *s_row_lock[AP_N + 1][2];/* 0=锁钩 1=锁体 */
 static lv_obj_t *s_row_bar[AP_N + 1][4];
-static sdgoods_tap_ctx_t s_row_ctx[AP_N + 1];
+static bd_tap_ctx_t s_row_ctx[AP_N + 1];
 static char s_line_cache[64];         /* 顶部状态行上次的文本，避免每帧重设 */
 
 /* 密码页 */
@@ -207,7 +201,7 @@ static lv_obj_t *s_pass_ta;
 static lv_obj_t *s_kb;
 static lv_obj_t *s_show_btn;
 static lv_obj_t *s_show_lbl;
-static sdgoods_tap_ctx_t s_show_ctx;
+static bd_tap_ctx_t s_show_ctx;
 static const char *s_txt_show;
 static const char *s_txt_hide;
 
@@ -221,8 +215,8 @@ typedef enum {
 static lv_obj_t *s_num_kb;
 static lv_obj_t *s_sym_kb;
 static pad_view_t s_pad;
-static sdgoods_tap_ctx_t s_num_ctx[sizeof(s_num_keys) / sizeof(s_num_keys[0])];
-static sdgoods_tap_ctx_t s_sym_ctx[sizeof(s_sym_keys) / sizeof(s_sym_keys[0])];
+static bd_tap_ctx_t s_num_ctx[sizeof(s_num_keys) / sizeof(s_num_keys[0])];
+static bd_tap_ctx_t s_sym_ctx[sizeof(s_sym_keys) / sizeof(s_sym_keys[0])];
 
 /* 状态页 */
 static lv_obj_t *s_stat_view;
@@ -232,9 +226,9 @@ static lv_obj_t *s_stat_detail;
 static lv_obj_t *s_spin;
 static lv_obj_t *s_btn[2];
 static lv_obj_t *s_btn_lbl[2];
-static sdgoods_tap_ctx_t s_btn_ctx[2];
+static bd_tap_ctx_t s_btn_ctx[2];
 static btn_act_t s_act[2];
-static sdgoods_wifi_state_t s_shown_state;
+static bd_wifi_state_t s_shown_state;
 
 /* --------------------------------------------------------------------------- 小工具 */
 
@@ -257,7 +251,7 @@ static int rssi_bars(int8_t rssi)
 static const char *reason_text(int reason)
 {
     switch (reason) {
-    case SDGOODS_WIFI_REASON_TIMEOUT:           /* 平台自定义：关联上了但没拿到 IP */
+    case BD_WIFI_REASON_TIMEOUT:           /* 平台自定义：关联上了但没拿到 IP */
         return SDG_T("连接超时，拿不到 IP", "Timeout, no IP");
     case 201:                                   /* NO_AP_FOUND */
         return SDG_T("找不到这个网络", "Network not found");
@@ -355,19 +349,19 @@ static void on_btn_tap(void *ud)
     switch (act) {
     case ACT_CANCEL:
     case ACT_DISCONNECT:
-        (void)sdgoods_wifi_disconnect();
-        s_shown_state = (sdgoods_wifi_state_t)-1;
+        (void)bd_wifi_disconnect();
+        s_shown_state = (bd_wifi_state_t)-1;
         render_status();
         break;
     case ACT_FORGET:
-        (void)sdgoods_wifi_forget();
-        s_shown_state = (sdgoods_wifi_state_t)-1;
+        (void)bd_wifi_forget();
+        s_shown_state = (bd_wifi_state_t)-1;
         render_status();
         break;
     case ACT_RETRY:
-        /* 重试沿用平台层记着的目标凭据 —— 界面从不保存密码（见 sdgoods_wifi.h）。 */
-        (void)sdgoods_wifi_reconnect();
-        s_shown_state = (sdgoods_wifi_state_t)-1;
+        /* 重试沿用平台层记着的目标凭据 —— 界面从不保存密码（见 bd_wifi.h）。 */
+        (void)bd_wifi_reconnect();
+        s_shown_state = (bd_wifi_state_t)-1;
         render_status();
         break;
     case ACT_BACK:
@@ -380,17 +374,17 @@ static void on_btn_tap(void *ud)
 
 static void render_status(void)
 {
-    const sdgoods_wifi_state_t st = sdgoods_wifi_state();
+    const bd_wifi_state_t st = bd_wifi_state();
     s_shown_state = st;
 
     char buf[64];
-    const char *saved = sdgoods_wifi_saved_ssid();
+    const char *saved = bd_wifi_saved_ssid();
     switch (st) {
-    case SDGOODS_WIFI_ST_CONNECTED: {
+    case BD_WIFI_ST_CONNECTED: {
         lv_label_set_text(s_stat_title, SDG_T("已连接", "Connected"));
         lv_obj_set_style_text_color(s_stat_title, lv_color_hex(C_GREEN), 0);
-        lv_label_set_text(s_stat_sub, sdgoods_wifi_sta_ssid());
-        const char *ip = sdgoods_wifi_sta_ip();
+        lv_label_set_text(s_stat_sub, bd_wifi_sta_ssid());
+        const char *ip = bd_wifi_sta_ip();
         snprintf(buf, sizeof(buf), SDG_T("IP %s", "IP %s"), ip[0] ? ip : "-");
         lv_label_set_text(s_stat_detail, buf);
         lv_obj_add_flag(s_spin, LV_OBJ_FLAG_HIDDEN);
@@ -399,21 +393,21 @@ static void render_status(void)
         layout_buttons(2);
         break;
     }
-    case SDGOODS_WIFI_ST_CONNECTING:
+    case BD_WIFI_ST_CONNECTING:
         lv_label_set_text(s_stat_title, SDG_T("正在连接", "Connecting"));
         lv_obj_set_style_text_color(s_stat_title, lv_color_white(), 0);
-        lv_label_set_text(s_stat_sub, sdgoods_wifi_sta_ssid());
+        lv_label_set_text(s_stat_sub, bd_wifi_sta_ssid());
         lv_label_set_text(s_stat_detail, SDG_T("正在获取 IP...", "Getting IP..."));
         lv_obj_clear_flag(s_spin, LV_OBJ_FLAG_HIDDEN);
         set_button(0, SDG_T("取消", "Cancel"), ACT_CANCEL);
         set_button(1, NULL, ACT_NONE);
         layout_buttons(1);
         break;
-    case SDGOODS_WIFI_ST_FAILED:
+    case BD_WIFI_ST_FAILED:
         lv_label_set_text(s_stat_title, SDG_T("连接失败", "Failed"));
         lv_obj_set_style_text_color(s_stat_title, lv_color_hex(C_RED), 0);
-        lv_label_set_text(s_stat_sub, sdgoods_wifi_sta_ssid());
-        lv_label_set_text(s_stat_detail, reason_text(sdgoods_wifi_last_reason()));
+        lv_label_set_text(s_stat_sub, bd_wifi_sta_ssid());
+        lv_label_set_text(s_stat_detail, reason_text(bd_wifi_last_reason()));
         lv_obj_add_flag(s_spin, LV_OBJ_FLAG_HIDDEN);
         set_button(0, SDG_T("重试", "Retry"), ACT_RETRY);
         set_button(1, SDG_T("返回", "Back"), ACT_BACK);
@@ -449,7 +443,7 @@ static void render_status(void)
 static void on_status_tap(void *ud)
 {
     (void)ud;
-    s_shown_state = (sdgoods_wifi_state_t)-1;
+    s_shown_state = (bd_wifi_state_t)-1;
     render_status();
     switch_view(VIEW_STATUS);
 }
@@ -473,8 +467,8 @@ static void on_show_tap(void *ud)
 static void do_connect(int idx, const char *pass)
 {
     s_sel = idx;
-    s_shown_state = (sdgoods_wifi_state_t)-1;   /* 强制 render_status 重画 */
-    (void)sdgoods_wifi_connect(s_aps[idx].ssid, pass);
+    s_shown_state = (bd_wifi_state_t)-1;   /* 强制 render_status 重画 */
+    (void)bd_wifi_connect(s_aps[idx].ssid, pass);
     render_status();
     switch_view(VIEW_STATUS);
 }
@@ -599,10 +593,10 @@ static void on_ap_selected(int idx)
         return;
     }
     /* 点的就是当前已连上的那个：直接进状态页（能看到 IP，也能断开） */
-    if (sdgoods_wifi_state() == SDGOODS_WIFI_ST_CONNECTED &&
-        strcmp(sdgoods_wifi_sta_ssid(), s_aps[idx].ssid) == 0) {
+    if (bd_wifi_state() == BD_WIFI_ST_CONNECTED &&
+        strcmp(bd_wifi_sta_ssid(), s_aps[idx].ssid) == 0) {
         s_sel = idx;
-        s_shown_state = (sdgoods_wifi_state_t)-1;
+        s_shown_state = (bd_wifi_state_t)-1;
         render_status();
         switch_view(VIEW_STATUS);
         return;
@@ -646,7 +640,7 @@ static void make_row(lv_obj_t *parent, int slot)
         lv_obj_set_style_text_color(name, lv_color_hex(C_GRAY), 0);
         s_row[slot] = row;
         s_row_name[slot] = name;
-        sdgoods_tap_bind(row, &s_row_ctx[slot], on_row_tap, (void *)(intptr_t)slot);
+        bd_tap_bind(row, &s_row_ctx[slot], on_row_tap, (void *)(intptr_t)slot);
         return;
     }
 
@@ -666,7 +660,7 @@ static void make_row(lv_obj_t *parent, int slot)
 
     s_row[slot] = row;
     s_row_name[slot] = name;
-    sdgoods_tap_bind(row, &s_row_ctx[slot], on_row_tap, (void *)(intptr_t)slot);
+    bd_tap_bind(row, &s_row_ctx[slot], on_row_tap, (void *)(intptr_t)slot);
 }
 
 static void apply_scan(void)
@@ -722,7 +716,7 @@ static void apply_scan(void)
 static void scan_task(void *arg)
 {
     (void)arg;
-    const int n = sdgoods_wifi_scan_ap(s_aps, AP_N);
+    const int n = bd_wifi_scan_ap(s_aps, AP_N);
     s_scan_n = n;
     s_scan_done = true;
     s_scan_task = NULL;
@@ -757,22 +751,22 @@ static void start_scan(void)
 /* 顶部状态行：只在文本真的变了才重设 label，避免每帧无谓重绘。 */
 static void update_status_line(void)
 {
-    const sdgoods_wifi_state_t st = sdgoods_wifi_state();
+    const bd_wifi_state_t st = bd_wifi_state();
     char buf[64];
     switch (st) {
-    case SDGOODS_WIFI_ST_CONNECTED:
+    case BD_WIFI_ST_CONNECTED:
         snprintf(buf, sizeof(buf), SDG_T("已连接 %s", "Connected %s"),
-                 sdgoods_wifi_sta_ip());
+                 bd_wifi_sta_ip());
         break;
-    case SDGOODS_WIFI_ST_CONNECTING:
+    case BD_WIFI_ST_CONNECTING:
         snprintf(buf, sizeof(buf), SDG_T("正在连接 %s", "Connecting %s"),
-                 sdgoods_wifi_sta_ssid());
+                 bd_wifi_sta_ssid());
         break;
-    case SDGOODS_WIFI_ST_FAILED:
+    case BD_WIFI_ST_FAILED:
         snprintf(buf, sizeof(buf), "%s", SDG_T("连接失败", "Connect failed"));
         break;
     default: {
-        const char *saved = sdgoods_wifi_saved_ssid();
+        const char *saved = bd_wifi_saved_ssid();
         if (saved[0]) {
             snprintf(buf, sizeof(buf), SDG_T("未连接（已存 %s）", "Offline (%s saved)"), saved);
         } else {
@@ -787,7 +781,7 @@ static void update_status_line(void)
     strlcpy(s_line_cache, buf, sizeof(s_line_cache));
     lv_label_set_text(s_status_lbl, buf);
     lv_obj_set_style_text_color(s_status_lbl,
-        (st == SDGOODS_WIFI_ST_CONNECTED) ? lv_color_hex(C_GREEN) : lv_color_hex(C_GRAY), 0);
+        (st == BD_WIFI_ST_CONNECTED) ? lv_color_hex(C_GREEN) : lv_color_hex(C_GRAY), 0);
 }
 
 /* --------------------------------------------------------------------------- 建屏 */
@@ -812,10 +806,10 @@ static void build_list_view(lv_obj_t *root)
     /* 这一行本身就是「当前网络状态」，可点进状态页（见 on_status_tap 的说明）。
      * 高度只有 14px，四周补一圈热区，不然很难点中。
      * keep_interactive 必须先于 bind：平台的「装饰物穿透」会把 label 的 CLICKABLE
-     * 清掉（sdgoods_tap.c:124），不声明一句就永远收不到点按。 */
+     * 清掉（bd_tap.c:124），不声明一句就永远收不到点按。 */
     lv_obj_set_ext_click_area(s_status_lbl, 12);
-    sdgoods_tap_keep_interactive(s_status_lbl);
-    sdgoods_tap_bind(s_status_lbl, &s_status_ctx, on_status_tap, NULL);
+    bd_tap_keep_interactive(s_status_lbl);
+    bd_tap_bind(s_status_lbl, &s_status_ctx, on_status_tap, NULL);
 
     s_list = lv_obj_create(s_list_view);
     lv_obj_remove_style_all(s_list);
@@ -846,10 +840,10 @@ static void build_list_view(lv_obj_t *root)
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 292);
 }
 
-/* ---- 一个键：圆角块 + 居中文字 + 位移守卫（不能用 LV_EVENT_CLICKED，见 sdgoods_tap.h） ---- */
+/* ---- 一个键：圆角块 + 居中文字 + 位移守卫（不能用 LV_EVENT_CLICKED，见 bd_tap.h） ---- */
 static void make_pad_key(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
                          lv_coord_t w, lv_coord_t h, padkey_t *k,
-                         const lv_font_t *font, uint32_t bg, sdgoods_tap_ctx_t *ctx)
+                         const lv_font_t *font, uint32_t bg, bd_tap_ctx_t *ctx)
 {
     lv_obj_t *b = lv_btn_create(parent);
     lv_obj_set_pos(b, x, y);
@@ -863,7 +857,7 @@ static void make_pad_key(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     lv_obj_t *l = make_label(b, font, lv_color_white());
     lv_label_set_text(l, k->txt);
     lv_obj_center(l);
-    sdgoods_tap_bind(b, ctx, on_pad_key, k);
+    bd_tap_bind(b, ctx, on_pad_key, k);
 }
 
 /* 数字键盘：3×3 数字 + 第 4 行「0」横跨三列 + 右侧功能列（删除/符号/回退/确认）。
@@ -978,7 +972,7 @@ static void build_pass_view(lv_obj_t *root)
     s_show_lbl = make_label(s_show_btn, &si_yuan_black_icon_14, lv_color_hex(C_GRAY));
     lv_label_set_text(s_show_lbl, s_txt_show);
     lv_obj_center(s_show_lbl);
-    sdgoods_tap_bind(s_show_btn, &s_show_ctx, on_show_tap, NULL);
+    bd_tap_bind(s_show_btn, &s_show_ctx, on_show_tap, NULL);
 
     /* 键盘：264×168 放在 y=136。这个尺寸不是随手定的 —— 圆屏越靠下弦宽越窄，
      * 168 高让底边落在 y=304（弦宽 ±134 ⇒ x 46..314），264 宽刚刚在圆内；
@@ -1055,7 +1049,7 @@ static void build_stat_view(lv_obj_t *root)
         lv_label_set_text(s_btn_lbl[i], "");
         lv_obj_center(s_btn_lbl[i]);
         s_act[i] = ACT_NONE;
-        sdgoods_tap_bind(s_btn[i], &s_btn_ctx[i], on_btn_tap, (void *)(intptr_t)i);
+        bd_tap_bind(s_btn[i], &s_btn_ctx[i], on_btn_tap, (void *)(intptr_t)i);
         lv_obj_add_flag(s_btn[i], LV_OBJ_FLAG_HIDDEN);
     }
 
@@ -1076,7 +1070,7 @@ void ui_wifi_page_show(void)
     lv_obj_set_style_bg_color(s_scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
-    sdgoods_swipe_back_bind(s_scr, ui_wifi_page_back);
+    bd_swipe_back_bind(s_scr, ui_wifi_page_back);
 
     s_line_cache[0] = 0;
     s_sel = -1;
@@ -1162,7 +1156,7 @@ void ui_wifi_page_poll(void)
         update_status_line();
     } else if (s_view == VIEW_STATUS) {
         /* 状态迁移是异步的（事件回调在 wifi 任务上），这里只做「变了才重画」 */
-        if (sdgoods_wifi_state() != s_shown_state) {
+        if (bd_wifi_state() != s_shown_state) {
             render_status();
         }
     }

@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
 """ESP32「一键截屏」接收端：把设备经 USB 串口发来的原始 RGB565 位图还原成 PNG。
 
-固件侧：components/sdgoods_board/src/sdgoods_screenshot.c（串口收到 's' 即触发；
+固件侧：components/bd_board/src/bd_screenshot.c（串口收到 's' 即触发；
 应用外壳菜单里的「截屏」按钮已移除，所以串口是设备端唯一的触发入口）。
 
 传输协议（BEGIN/END 是文本行，中间的像素是**原始二进制**，不做任何编码）：
@@ -443,7 +438,7 @@ def selftest(out):
 
 # --------------------------------------------------------------------------- 固件能力查询
 def query_caps(port, baud, timeout_sec):
-    """向串口发 '?'，解析固件回传的 'SDGOODS-CAPS:SHOT,...' 一行。
+    """向串口发 '?'，解析固件回传的 'BD-CAPS:SHOT,...' 一行。
 
     成功则返回 0 并打印能力列表；超时/无响应也返回 0（此时提示旧固件可能不支持，
     可改用 -t 直接触发截图兜底）。与网页端 upload-firmware.html 的 queryCaps() 解析约定一致。
@@ -463,7 +458,7 @@ def query_caps(port, baud, timeout_sec):
     except Exception as e:
         print('发送失败：%s' % e)
         return 4
-    MARK = b'SDGOODS-CAPS:'
+    MARK = b'BD-CAPS:'
     buf = b''
     t0 = time.time()
     caps = None

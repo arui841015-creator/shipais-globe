@@ -2432,17 +2432,17 @@ CONFIG_WIFI_PROV_STA_ALL_CHANNEL_SCAN=y
 # end of Wi-Fi Provisioning Manager
 
 #
-# SDGOODS Board (BSP)
+# BD Board (BSP)
 #
-CONFIG_SDGOODS_SCREENSHOT=y
-# end of SDGOODS Board (BSP)
+CONFIG_BD_SCREENSHOT=y
+# end of BD Board (BSP)
 
 #
-# SDGOODS Launcher (multi-app dynamic slots)
+# BD Launcher (multi-app dynamic slots)
 #
-CONFIG_SDGOODS_APP_SLOTS=4
-CONFIG_SDGOODS_APP_SLOT_BYTES=3145728
-# end of SDGOODS Launcher (multi-app dynamic slots)
+CONFIG_BD_APP_SLOTS=4
+CONFIG_BD_APP_SLOT_BYTES=3145728
+# end of BD Launcher (multi-app dynamic slots)
 
 #
 # LVGL configuration

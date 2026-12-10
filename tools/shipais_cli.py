@@ -2,7 +2,7 @@
 shipais_cli.py —— 串口侧的真机调试入口（与 main/apps/shipais_dbg.c 的命令表一一对应）
 
 为什么不用触摸：这块屏是单点电容屏，手上没有第二个人配合时，脚本没法"点某艘船"。
-固件里用 sdgoods_tap_synth 做了几个合成手势，这里只负责把命令字符发下去。
+固件里用 bd_tap_synth 做了几个合成手势，这里只负责把命令字符发下去。
 
 用法：
     python tools/shipais_cli.py -p COM28 cmd w            # 打开配网页

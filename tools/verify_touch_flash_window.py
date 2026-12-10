@@ -25,8 +25,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-P_INPUT_C = os.path.join(ROOT, "components/sdgoods_board/src/sdgoods_input.c")
-P_INPUT_H = os.path.join(ROOT, "components/sdgoods_board/include/sdgoods_input.h")
+P_INPUT_C = os.path.join(ROOT, "components/bd_board/src/bd_input.c")
+P_INPUT_H = os.path.join(ROOT, "components/bd_board/include/bd_input.h")
 P_APPDATA = os.path.join(ROOT, "main/app_data_store.c")
 
 
@@ -134,23 +134,23 @@ def checks():
     ck("①-2 cst816_read 不含写死的 50 ms", c2)
 
     def c3():
-        h = define_of(H, "SDGOODS_TOUCH_FLASH_WIN_MAX_MS")
+        h = define_of(H, "BD_TOUCH_FLASH_WIN_MAX_MS")
         if h != 3000:
-            raise Fail("SDGOODS_TOUCH_FLASH_WIN_MAX_MS = %d，期望 3000" % h)
-        body = func_body(C, "sdgoods_touch_flash_window")
+            raise Fail("BD_TOUCH_FLASH_WIN_MAX_MS = %d，期望 3000" % h)
+        body = func_body(C, "bd_touch_flash_window")
         # 🔴 钉**整句**，不是"含这个宏名" —— 只查名字的话，把条件改成 `if (0)` 照样绿
         #    （宏名还留在下面的赋值里），等于判据是装饰。
-        at(body, "if (ms > SDGOODS_TOUCH_FLASH_WIN_MAX_MS) {", "上限比较")
-        at(body, "ms = SDGOODS_TOUCH_FLASH_WIN_MAX_MS;", "钳制赋值")
+        at(body, "if (ms > BD_TOUCH_FLASH_WIN_MAX_MS) {", "上限比较")
+        at(body, "ms = BD_TOUCH_FLASH_WIN_MAX_MS;", "钳制赋值")
         at(body, "if (ms <= 0) {", "下界钳制（ms<=0 会让截止时刻落在过去）")
     ck("①-3 窗口上限 3000 ms 且比较与钳制都在（整句）", c3)
 
     def c4():
-        v = define_of(C, "SDGOODS_TOUCH_FLASH_GRACE_MS")
+        v = define_of(C, "BD_TOUCH_FLASH_GRACE_MS")
         if v != 40:
             raise Fail("GRACE = %d，期望 40" % v)
-        body = func_body(C, "sdgoods_touch_flash_window_end")
-        if "SDGOODS_TOUCH_FLASH_GRACE_MS" not in body:
+        body = func_body(C, "bd_touch_flash_window_end")
+        if "BD_TOUCH_FLASH_GRACE_MS" not in body:
             raise Fail("_end 里没用 GRACE（fclose 后的回程没盖住）")
     ck("①-4 收尾 grace = 40 ms 且 _end 真的用它", c4)
 
@@ -248,11 +248,11 @@ def checks():
     ck("③-2 松手标记只置 true、只被消费一次", c9)
 
     def c10():
-        body = func_body(C, "sdgoods_touch_flash_window_end")
+        body = func_body(C, "bd_touch_flash_window_end")
         # 钉整句：grace 和"不补松手"都要在**这一行**上，不是"函数里出现过 false"
-        at(body, "touch_quiet_push(touch_now_ms() + SDGOODS_TOUCH_FLASH_GRACE_MS, false);",
+        at(body, "touch_quiet_push(touch_now_ms() + BD_TOUCH_FLASH_GRACE_MS, false);",
            "_end 的收尾 push（grace + 不补松手）")
-        body_b = func_body(C, "sdgoods_touch_flash_window")
+        body_b = func_body(C, "bd_touch_flash_window")
         at(body_b, "touch_quiet_push(touch_now_ms() + ms, true);", "开窗的 push（请求补松手）")
     ck("③-3 window 请求补松手、_end 不补（整句）", c10)
 
@@ -293,9 +293,9 @@ def checks():
 
     # ---- ⑥ 写盘方接入（参照实现就是最容易被照抄的地方）----------------------
     def c15():
-        at(A, '#include "sdgoods_input.h"', "include")
-        n_b = A.count("sdgoods_touch_flash_window(")
-        n_e = A.count("sdgoods_touch_flash_window_end()")
+        at(A, '#include "bd_input.h"', "include")
+        n_b = A.count("bd_touch_flash_window(")
+        n_e = A.count("bd_touch_flash_window_end()")
         if n_b != 1:
             raise Fail("app_data_store 里 _window( 出现 %d 次，期望 1 次" % n_b)
         if n_e != 2:
@@ -303,12 +303,12 @@ def checks():
     ck("⑥-1 app_data_store：window 1 次、end 2 次（失败路径也收）", c15)
 
     def c16():
-        i_win = at(A, "sdgoods_touch_flash_window(300)", "开窗")
+        i_win = at(A, "bd_touch_flash_window(300)", "开窗")
         i_open = at(A, 'fopen(path, "w")', "写文件")
         if not (i_win < i_open):
             raise Fail("开窗在 fopen 之后 —— 真正写字的时候窗口还没开")
         i_close = at(A, "fclose(f);", "fclose")
-        i_end_after = A.find("sdgoods_touch_flash_window_end()", i_close)
+        i_end_after = A.find("bd_touch_flash_window_end()", i_close)
         if i_end_after < 0:
             raise Fail("fclose 之后没有 _end()：FAT 目录项更新那一段没人盖")
     ck("⑥-2 开窗在 fopen 之前、end 在 fclose 之后", c16)
@@ -317,7 +317,7 @@ def checks():
         # 失败路径：fopen 返回 NULL 的分支里也要有 end
         i_null = at(A, "if (!f) {", "fopen 失败分支")
         i_close = A.index("}", i_null)
-        if "sdgoods_touch_flash_window_end()" not in A[i_null:i_close]:
+        if "bd_touch_flash_window_end()" not in A[i_null:i_close]:
             raise Fail("fopen 失败分支没有 _end() —— 配对永不成对是最容易漏的一条")
     ck("⑥-3 fopen 失败分支也关了窗", c17)
 
@@ -336,9 +336,9 @@ MUTATIONS = [
     ("①-1", "超时不再走宏", P_INPUT_C,
      "pdMS_TO_TICKS(CST816_RD_TIMEOUT_MS)", "pdMS_TO_TICKS(90)"),
     ("①-3", "上限条件被短路", P_INPUT_C,
-     "if (ms > SDGOODS_TOUCH_FLASH_WIN_MAX_MS) {", "if (0) {"),
+     "if (ms > BD_TOUCH_FLASH_WIN_MAX_MS) {", "if (0) {"),
     ("①-4", "收尾丢了 grace", P_INPUT_C,
-     "touch_quiet_push(touch_now_ms() + SDGOODS_TOUCH_FLASH_GRACE_MS, false);",
+     "touch_quiet_push(touch_now_ms() + BD_TOUCH_FLASH_GRACE_MS, false);",
      "touch_quiet_push(touch_now_ms(), false);"),
     # ②-1 / ②-2 是同一处：静默判断被短路 ⇒ ②-1 必红
     ("②-1", "静默判断被短路（等于没有）", P_INPUT_C,
@@ -351,8 +351,8 @@ MUTATIONS = [
     ("③-2", "松手标记可以被置 false", P_INPUT_C,
      "s_quiet_release = true;", "s_quiet_release = false;"),
     ("③-3", "_end 也补一次松手", P_INPUT_C,
-     "touch_quiet_push(touch_now_ms() + SDGOODS_TOUCH_FLASH_GRACE_MS, false);",
-     "touch_quiet_push(touch_now_ms() + SDGOODS_TOUCH_FLASH_GRACE_MS, true);"),
+     "touch_quiet_push(touch_now_ms() + BD_TOUCH_FLASH_GRACE_MS, false);",
+     "touch_quiet_push(touch_now_ms() + BD_TOUCH_FLASH_GRACE_MS, true);"),
     ("④-2", "慢读后不清零（退避锁死在慢档）", P_INPUT_C,
      "s_slow_run = 0;", "s_slow_run = 1;"),
     ("④-2", "退避上限条件被短路", P_INPUT_C,
@@ -360,10 +360,10 @@ MUTATIONS = [
     ("⑤-1", "让路日志被抹掉（真机就没有正面证据）", P_INPUT_C,
      '"flash write window -> touch paused (x%u)"', '"paused (x%u)"'),
     ("⑥-1", "失败路径漏了 end", P_APPDATA,
-     "sdgoods_touch_flash_window_end();   /* 失败路径也要收：配对永不成对是最容易漏的一条 */",
+     "bd_touch_flash_window_end();   /* 失败路径也要收：配对永不成对是最容易漏的一条 */",
      ""),
     ("⑥-2", "开窗被删（写盘时窗口还没开）", P_APPDATA,
-     "sdgoods_touch_flash_window(300);", ""),
+     "bd_touch_flash_window(300);", ""),
 ]
 
 

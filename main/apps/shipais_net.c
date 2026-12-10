@@ -38,7 +38,7 @@
 
 #include "cJSON.h"
 #include "nvs.h"
-#include "sdgoods_wifi.h"
+#include "bd_wifi.h"
 
 static const char *TAG = "shipais-net";
 
@@ -384,7 +384,7 @@ static void net_task(void *arg)
     (void)arg;
     for (;;) {
         const int64_t now = esp_timer_get_time();
-        const bool linked = (sdgoods_wifi_state() == SDGOODS_WIFI_ST_CONNECTED);
+        const bool linked = (bd_wifi_state() == BD_WIFI_ST_CONNECTED);
 
         if (!linked) {
             if (s_online) {
@@ -538,5 +538,5 @@ void shipais_net_log_status(void)
     (void)shipais_net_ships(&n);
     ESP_LOGI(TAG, "online=%d host=%s:%u ships=%d cov=%d%% online_wifi=%d",
              (int)s_online, s_host_known ? s_host : "-", s_port, n,
-             s_coverage, (int)sdgoods_wifi_state());
+             s_coverage, (int)bd_wifi_state());
 }

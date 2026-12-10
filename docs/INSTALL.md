@@ -19,7 +19,7 @@
 
 | 件 | 要求 |
 |---|---|
-| 设备 | 谷仓次元屏（SDGOODS 谷仓电子徽章）：ESP32-S3-R8 / 8MB Octal PSRAM / 32MB Flash / 360×360 ST77916 QSPI 圆屏 / CST816 触摸 |
+| 设备 | 360×360 圆屏 ESP32-S3 开发板：ESP32-S3-R8 / 8MB Octal PSRAM / 16MB+ Flash / ST77916 QSPI 圆屏 / CST816 触摸。淘宝搜「谷仓开发板」或「AI李探长」可找到同款 |
 | 线 | **带数据功能的 Type-C 线**（纯充电线会枚举不出串口） |
 | 网络 | 设备与中继在**同一个 2.4GHz WiFi**。ESP32-S3 **不支持 5GHz**，连 5GHz 的 SSID 会一直握手失败 |
 | 中继机 | Windows / Linux / macOS 均可，需常开（设备随时可能来取数） |
@@ -57,24 +57,25 @@ cd SHIPAIS
   .espressif/       # 工具链 + Python venv（等价于官方 IDF_TOOLS_PATH）
 ```
 
-`<IDF_ROOT>` 默认是 `L:\AI\Workbuddybox\_toolchains\sdgoods-esp32s3`（作者本机路径），
-**别人机器上必须用环境变量覆盖**：
+`tools/idfrun.py` **自动发现**工具链：先看环境变量 `BD_IDF_ROOT`（或 `IDF_ROOT`），
+再在 `~/esp`、`D:\esp`、`C:\esp`、`/opt/esp` 等常见目录下找含 `esp-idf/tools/idf.py`
+的子目录。找不到会直接报错并提示设 `BD_IDF_ROOT`：
 
 ```bash
 # Windows (PowerShell)
-$env:SDGOODS_IDF_ROOT = "D:\esp\sdgoods-esp32s3"
+$env:BD_IDF_ROOT = "D:\esp\bd-esp32s3"
 
 # Windows (cmd)
-set SDGOODS_IDF_ROOT=D:\esp\sdgoods-esp32s3
+set BD_IDF_ROOT=D:\esp\bd-esp32s3
 
 # Linux / macOS
-export SDGOODS_IDF_ROOT=$HOME/esp/sdgoods-esp32s3
+export BD_IDF_ROOT=$HOME/esp/bd-esp32s3
 ```
 
 ### 3.1 装法 A：按上面布局从零装（推荐，隔离干净）
 
 ```bash
-export IDF_ROOT=$HOME/esp/sdgoods-esp32s3        # Windows 换成 D:\esp\sdgoods-esp32s3
+export IDF_ROOT=$HOME/esp/bd-esp32s3        # Windows 换成 D:\esp\bd-esp32s3
 mkdir -p $IDF_ROOT && cd $IDF_ROOT
 
 # 国内建议走极狐镜像，官方源在国内经常断流
@@ -94,10 +95,10 @@ $IDF_PATH/install.sh esp32s3          # Windows: install.bat esp32s3
 官方 installer 的布局是 `esp-idf/` 与 `.espressif/` 分在两个位置。做一层软链即可复用：
 
 ```bash
-mkdir -p ~/esp/sdgoods-esp32s3
-ln -s /path/to/esp-idf            ~/esp/sdgoods-esp32s3/esp-idf
-ln -s ~/.espressif                ~/esp/sdgoods-esp32s3/.espressif
-export SDGOODS_IDF_ROOT=~/esp/sdgoods-esp32s3
+mkdir -p ~/esp/bd-esp32s3
+ln -s /path/to/esp-idf            ~/esp/bd-esp32s3/esp-idf
+ln -s ~/.espressif                ~/esp/bd-esp32s3/.espressif
+export BD_IDF_ROOT=~/esp/bd-esp32s3
 ```
 
 Windows 用 `mklink /D`（需管理员）。
@@ -250,7 +251,7 @@ SHIPAIS/
   main/apps/            应用层：shipais_globe.c（渲染）· shipais_net.c（取数）
                         ui_shipais.c（交互）· ui_wifi_page.c（配网）· shipais_dbg.c（串口命令）
   main/assets/          陆地掩膜 geo_mask.bin、矢量海岸线 coast.bin、字体位图（随仓库）
-  components/sdgoods_board/  平台层：板级驱动、WiFi、控制台、UI 外壳
+  components/bd_board/  平台层：板级驱动、WiFi、控制台、UI 外壳
   relay/                中继：server.js / tiles.js / voc.js / codec.js / hotspots.js
   relay/deploy/         systemd / Docker / 一键安装 / 打包器
   tools/                idfrun.py（编译烧录）· relay_svc.py（中继守护）

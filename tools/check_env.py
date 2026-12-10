@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
-# https://github.com/SDGOODS/SDGOODS-ESP32S3
 #
-# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
-# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
-#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
 # SPDX-License-Identifier: Apache-2.0
 #
-# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+# 以 Apache-2.0 发布：可自由商用，需携带 LICENSE 与 NOTICE。
 #
-"""检查「谷仓次元屏（SDGOODS-ESP32S3）」固件开发环境是否齐全。
+"""检查「圆屏开发板（BD-ESP32S3）」固件开发环境是否齐全。
 
 这是二次开发的**第一道基础**：用 AI 助手（或自己）改代码前，先跑一遍本脚本，
 它会逐项报出「缺什么、怎么装」，避免编译到一半才发现 ESP-IDF 没装、或改了中文
@@ -187,23 +182,23 @@ def _project_name():
     try:
         with open("CMakeLists.txt", "r", encoding="utf-8", errors="replace") as f:
             m = re.search(r"^\s*project\s*\(\s*([A-Za-z0-9_\-]+)", f.read(), re.M)
-            return m.group(1) if m else "SDGOODS_EBADGE"
+            return m.group(1) if m else "BD_EBADGE"
     except OSError:
-        return "SDGOODS_EBADGE"
+        return "BD_EBADGE"
 
 
 def check_build_artifact():
     """信息项：是否已经编出固件。
 
-    ⚠️ 派生工程（tools/new_app_project.py 生成）的产物是 `build_*/<工程名>.bin`，
-    不是固定的 `build/SDGOODS_EBADGE.bin`；这里按 project() 名 + build* 目录去找。
+    ⚠️ 本工程的产物是 `build_*/<工程名>.bin`，
+    不是固定的 `build/BD_EBADGE.bin`；这里按 project() 名 + build* 目录去找。
     """
     name = _project_name()
     cands = []
     for d in sorted(glob.glob("build*")):
         if os.path.isdir(d):
             cands.append(os.path.join(d, name + ".bin"))
-    cands += ["build/SDGOODS_EBADGE.bin", "build/home_demo.bin"]
+    cands += ["build/BD_EBADGE.bin", "build/home_demo.bin"]
     for c in cands:
         if os.path.isfile(c):
             return "OK", "%s（%d 字节）" % (c, os.path.getsize(c)), "已编译，可直接烧录。", False
@@ -230,7 +225,7 @@ def check_serial_driver():
 # ---------------------------------------------------------------------------
 
 def main():
-    ap = argparse.ArgumentParser(description="检查 SDGOODS-ESP32S3 固件开发环境")
+    ap = argparse.ArgumentParser(description="检查 BD-ESP32S3 固件开发环境")
     ap.add_argument("--json", action="store_true", help="输出 JSON（供 AI/CI 解析）")
     ap.add_argument("--no-progress", action="store_true",
                     help="关闭分步进度输出（只给最终结论）")
@@ -251,7 +246,7 @@ def main():
     out = None if args.no_progress else (sys.stderr if args.json else sys.stdout)
 
     if out is not None:
-        print("SDGOODS-ESP32S3 开发环境检查：共 %d 项，通常 3-10 秒 "
+        print("BD-ESP32S3 开发环境检查：共 %d 项，通常 3-10 秒 "
               "（idf.py / esptool 首次冷启动各可能到 20 秒上限）" % total, file=out, flush=True)
 
     results = []
@@ -283,10 +278,10 @@ def main():
         print("-" * 56)
     if n_fail:
         print("✗ 有 %d 项 MUST 缺失，无法编译/烧录。先按上面提示补齐。" % n_fail)
-        print("  详见 docs/ENVIRONMENT.md")
+        print("  详见 docs/INSTALL.md")
         return 1
     print("✓ 编译/烧录所需环境齐全。改中文文案前再确认 node/npm（见 WARN 项）。")
-    print("  下一步：idf.py build  （或 python3 tools/new_app_project.py <name> 派生独立应用工程）")
+    print("  下一步：idf.py build  （或 python3 main/apps/app_template.c <name> 派生独立应用工程）")
     return 0
 
 

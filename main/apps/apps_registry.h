@@ -1,15 +1,9 @@
 /*
- * 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程
  * 应用层示例
- * https://github.com/SDGOODS/SDGOODS-ESP32S3
  *
- * Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
- * 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
- *   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
  * SPDX-License-Identifier: Apache-2.0
  *
- * 本文件属于应用层，以 Apache-2.0 发布：可自由商用、可闭源分发，
- * 只需保留本声明并携带 NOTICE 文件。详见 LICENSING.md。
+ * 以 Apache-2.0 发布：可自由商用、可闭源分发，需携带 LICENSE 与 NOTICE。
  */
 
 #pragma once
@@ -25,14 +19,14 @@
  * ★ 新增应用只需要改两个文件：
  *     1. main/apps/apps_registry.c —— 往 s_apps[] 表里加一行
  *     2. main/CMakeLists.txt       —— 往 SRCS 加一行
- *   要独立开发并上架自己的应用，用 `tools/new_app_project.py <name>` 派生工程（见 skill sdgoods-new-app）。
+ *   要独立开发并上架自己的应用，复制 `main/apps/app_template.c/.h` 并改名即可新建应用。
  */
 
 /* ---------------------------------------------------------------------------
  * 一个「应用入口」：登记 .poll 供每帧推进，.show 由首页按钮 / 应用菜单调用
  * ------------------------------------------------------------------------- */
 typedef struct {
-    /* 按钮文字（中文 / 英文）。渲染时按当前界面语言二选一（sdgoods_i18n）。
+    /* 按钮文字（中文 / 英文）。渲染时按当前界面语言二选一（bd_i18n）。
        ⚠️ 含中文就等于占用字体子集 —— 新字必须先重跑 tools/gen_fonts.py，
           否则屏上是方框。 */
     const char *label_zh;
@@ -44,11 +38,11 @@ typedef struct {
     void (*show)(void);
     /* 每帧推进；没有逐帧逻辑就填 NULL */
     void (*poll)(void);
-} sdgoods_app_t;
+} bd_app_t;
 
 /* 应用清单。每帧 poll 由 apps_poll() 调用；.show 由首页「小鸟」按钮直接调用。 */
-extern const sdgoods_app_t *const g_sdgoods_app;
-extern const int                  g_sdgoods_app_count;
+extern const bd_app_t *const g_bd_app;
+extern const int                  g_bd_app_count;
 
-/* 由 main.c 调用：把清单与轮询接到平台层。必须在 sdgoods_ui_home_create_show()（创建首屏）之前调。 */
+/* 由 main.c 调用：把清单与轮询接到平台层。必须在 bd_ui_home_create_show()（创建首屏）之前调。 */
 void apps_register(void);
