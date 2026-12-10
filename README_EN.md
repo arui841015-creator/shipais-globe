@@ -2,7 +2,7 @@
 
 # SDGOODS Electronic Badge · SDGOODS-ESP32S3
 
-[![Build](https://github.com/SDGOODS/SDGOODS-ESP32S3/actions/workflows/build.yml/badge.svg)](https://github.com/SDGOODS/SDGOODS-ESP32S3/actions/workflows/build.yml)
+[![Build](https://github.com/arui841015-creator/shipais-globe/actions/workflows/build.yml/badge.svg)](https://github.com/arui841015-creator/shipais-globe/actions/workflows/build.yml)
 [![Platform layer: Apache-2.0](https://img.shields.io/badge/platform-Apache--2.0-blue.svg)](LICENSE)
 [![App layer: Apache-2.0](https://img.shields.io/badge/apps-Apache--2.0-blue.svg)](LICENSING.md)
 
