@@ -10,9 +10,9 @@
 > 拖动转球、五档缩放、密集锚地自动聚合计数、点船查档案。数据来自船视宝（VOC）AIS 平台，
 > 由一台局域网中继切瓦片、并发拉取、压缩成 **20 字节/艘** 下发。
 
-| 真机 · 霍尔木兹 50° | 放大到 16° · 单船可点 | 点选浮窗 |
+| 真机 · 霍尔木兹 50° | 点选浮窗 | 离线快照兜底（`SNAP`） |
 |---|---|---|
-| ![全球船位](screenshot/globe_ships.jpg) | ![港区船位](screenshot/globe-l2-hormuz.jpg) | ![浮窗](screenshot/popup.jpg) |
+| ![全球船位](screenshot/globe_ships.jpg) | ![浮窗](screenshot/popup.jpg) | ![快照](screenshot/snap_globe.jpg) |
 
 ---
 

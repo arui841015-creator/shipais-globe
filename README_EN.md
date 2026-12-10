@@ -12,9 +12,9 @@
 > 船视宝 (VOC) platform through a LAN relay that tiles the viewport, fetches concurrently,
 > and packs **20 bytes per vessel**.
 
-| On device · 50° | Zoomed to 16° | Vessel popup |
+| On device · 50° | Vessel popup | Offline snapshot (`SNAP`) |
 |---|---|---|
-| ![globe](screenshot/globe_ships.jpg) | ![harbour](screenshot/globe-l2-hormuz.jpg) | ![popup](screenshot/popup.jpg) |
+| ![globe](screenshot/globe_ships.jpg) | ![popup](screenshot/popup.jpg) | ![snapshot](screenshot/snap_globe.jpg) |
 
 The three project documents are written in Chinese:
 
